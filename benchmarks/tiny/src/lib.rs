@@ -6,6 +6,7 @@
 
 pub mod batch;
 pub mod compare;
+pub mod eval;
 pub mod forward;
 pub mod pack;
 pub mod parity;

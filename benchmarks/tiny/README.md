@@ -109,6 +109,49 @@ cargo run --release -- --model /path/to/TINY.BIN \
   --scenarios /path/to/scenarios.json --batch 128
 ```
 
+## M3 expanded evaluation
+
+M3 adds an evaluation mode over external, MIT-compatible `.txt` fact files. The
+corpus and model are never copied into this repository.
+
+```sh
+# Evaluate every direct .txt child of a facts directory
+cargo run --release -- \
+  --model /path/to/TINY.BIN \
+  --eval-dir /path/to/training/facts
+
+# Evaluate one .txt file, or limit a smoke run
+cargo run --release -- \
+  --model /path/to/TINY.BIN \
+  --eval-file /path/to/facts/body.txt \
+  --eval-chunk 32 --eval-limit 50
+```
+
+Format: `# comment`, blank lines, and
+`question | question => answer | answer`. Each question variant becomes a case;
+every answer is acceptable. Comments and blank lines are skipped. A malformed
+line aborts with `<path>:<line>: <reason>` and a non-zero exit.
+
+- `--eval-dir` reads direct `.txt` children only, case-insensitive and
+  non-recursive; `.tsv` and other formats are ignored.
+- `--eval-file` reads exactly one `.txt` file.
+- `--eval-chunk N` bounds concurrent cases/KV caches (default 32).
+- `--eval-limit N` evaluates only the first N cases for a smoke run.
+- `--eval-golden-sample N` checks the first N cases against
+  `TinyModel::step` (default 22; `0` disables the check).
+- Eval mode is mutually exclusive with `--scenarios` and `--batch`.
+- Every chunk uses `run_pair`, so accelerator output is compared
+  token-for-token with the CPU control path for every evaluated case. The first
+  divergence stops the run; no tolerance is added.
+- The total wall-clock budget is 10 minutes. On overrun the harness prints a
+  clearly labelled partial result and exits non-zero.
+- Headline accuracy uses `scenarios::is_correct`; strict normalized exact
+  equality is printed as a secondary diagnostic.
+- Categories are the `.txt` file stems; case IDs are `<file>:<line>:q<variant>`.
+
+The result is **training-set accuracy, not held-out generalisation**: the model
+was trained on these facts. The corpus is not committed.
+
 ## Representative results
 
 See `../../docs/TINY_BENCHMARK_RESULTS.md` for the measured tables and

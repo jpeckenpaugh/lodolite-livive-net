@@ -6,6 +6,7 @@ use tiny_core::{CTX, D, H, HD, HID, L, VOCAB};
 use lodolite::VirtualNpu;
 
 use tiny_benchmark::batch::{self, Engine};
+use tiny_benchmark::eval::{self, EvalOptions};
 use tiny_benchmark::pack::PackedModel;
 use tiny_benchmark::parity;
 use tiny_benchmark::profile::{Phase as ProfilePhase, Profile};
@@ -30,11 +31,20 @@ struct Args {
     model: Option<String>,
     scenarios: Option<String>,
     batch: usize,
+    eval_dir: Option<String>,
+    eval_file: Option<String>,
+    eval_chunk: usize,
+    eval_limit: Option<usize>,
+    eval_golden_sample: usize,
 }
 
 fn run() -> Result<(), String> {
     let started = Instant::now();
     let args = parse_args(std::env::args().skip(1).collect())?;
+
+    if args.eval_dir.is_some() || args.eval_file.is_some() {
+        return run_eval_mode(&args, started);
+    }
 
     let model_path = resolve_model_path(args.model.clone())?;
     println!("model: {model_path}");
@@ -407,10 +417,78 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+fn run_eval_mode(args: &Args, started: Instant) -> Result<(), String> {
+    let corpus = match (&args.eval_dir, &args.eval_file) {
+        (Some(path), None) => eval::parse_eval_dir(path)?,
+        (None, Some(path)) => eval::parse_eval_file(path)?,
+        _ => return Err("eval mode requires exactly one of --eval-dir or --eval-file".to_string()),
+    };
+    println!(
+        "eval corpus: {} file(s), {} fact(s), {} case(s)",
+        corpus.paths.len(),
+        corpus.facts,
+        corpus.cases.len()
+    );
+
+    let model_path = resolve_model_path(args.model.clone())?;
+    println!("model: {model_path}");
+    let bytes = std::fs::read(&model_path)
+        .map_err(|e| format!("failed to read model {model_path}: {e}"))?;
+    validate(&bytes)?;
+    let weights =
+        ModelWeights::from_bytes(&bytes).map_err(|e| format!("TNY2 parse failed: {e:?}"))?;
+    println!(
+        "shape: D={D} L={L} H={H} HD={HD} HID={HID} VOCAB={VOCAB} CTX={CTX}; {} bytes",
+        bytes.len()
+    );
+
+    let pack_start = Instant::now();
+    let packed = PackedModel::from_weights(&weights)?;
+    println!(
+        "packing: flat k x n tables in {:.3} ms (excluded from accelerator cycles)",
+        pack_start.elapsed().as_secs_f64() * 1e3
+    );
+
+    println!();
+    println!("== M1 parity and exact cycle gates ==");
+    for line in parity::run(&weights, &packed)? {
+        println!("PASS  {line}");
+    }
+
+    let options = EvalOptions {
+        chunk_size: args.eval_chunk,
+        limit: args.eval_limit,
+        golden_sample: args.eval_golden_sample,
+    };
+    println!();
+    println!("== M3 expanded eval progress ==");
+    println!(
+        "budget: {} s total; chunk size: {} concurrent cases; golden sample: {}",
+        eval::EVAL_BUDGET_SECS,
+        args.eval_chunk,
+        args.eval_golden_sample
+    );
+    eval::run_eval(&bytes, &weights, &packed, &corpus, options)?;
+
+    println!();
+    println!(
+        "whole-process wall-clock (load, packing, golden, CPU, simulator): {:.3} ms",
+        started.elapsed().as_secs_f64() * 1e3
+    );
+    Ok(())
+}
+
 fn parse_args(args: Vec<String>) -> Result<Args, String> {
     let mut model = None;
     let mut scenarios = None;
     let mut batch = 1_usize;
+    let mut batch_given = false;
+    let mut eval_dir = None;
+    let mut eval_file = None;
+    let mut eval_chunk = 32_usize;
+    let mut eval_limit = None;
+    let mut eval_golden_sample = 22_usize;
+    let mut eval_option_given = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -441,18 +519,96 @@ fn parse_args(args: Vec<String>) -> Result<Args, String> {
                 batch = value
                     .parse::<usize>()
                     .map_err(|_| format!("invalid --batch value {value:?}"))?;
+                batch_given = true;
+                i += 2;
+            }
+            "--eval-dir" => {
+                eval_dir = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| "--eval-dir requires a path".to_string())?
+                        .clone(),
+                );
+                eval_option_given = true;
+                i += 2;
+            }
+            "--eval-file" => {
+                eval_file = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| "--eval-file requires a path".to_string())?
+                        .clone(),
+                );
+                eval_option_given = true;
+                i += 2;
+            }
+            "--eval-chunk" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--eval-chunk requires a positive integer".to_string())?;
+                eval_chunk = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --eval-chunk value {value:?}"))?;
+                if eval_chunk == 0 {
+                    return Err("--eval-chunk must be greater than zero".to_string());
+                }
+                eval_option_given = true;
+                i += 2;
+            }
+            "--eval-limit" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--eval-limit requires a positive integer".to_string())?;
+                let limit = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --eval-limit value {value:?}"))?;
+                if limit == 0 {
+                    return Err("--eval-limit must be greater than zero".to_string());
+                }
+                eval_limit = Some(limit);
+                eval_option_given = true;
+                i += 2;
+            }
+            "--eval-golden-sample" => {
+                let value = args.get(i + 1).ok_or_else(|| {
+                    "--eval-golden-sample requires a non-negative integer".to_string()
+                })?;
+                eval_golden_sample = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --eval-golden-sample value {value:?}"))?;
+                eval_option_given = true;
                 i += 2;
             }
             other => return Err(format!("unknown argument {other:?}; try --help")),
         }
     }
-    if !matches!(batch, 1 | 22 | 128) {
+
+    let eval_mode = eval_dir.is_some() || eval_file.is_some();
+    if eval_dir.is_some() && eval_file.is_some() {
+        return Err("--eval-dir and --eval-file are mutually exclusive".to_string());
+    }
+    if eval_mode && scenarios.is_some() {
+        return Err("eval mode cannot be combined with --scenarios".to_string());
+    }
+    if eval_mode && batch_given {
+        return Err("--batch cannot be used in eval mode".to_string());
+    }
+    if !eval_mode && eval_option_given {
+        return Err(
+            "--eval-chunk, --eval-limit, and --eval-golden-sample require --eval-dir or --eval-file"
+                .to_string(),
+        );
+    }
+    if !eval_mode && !matches!(batch, 1 | 22 | 128) {
         return Err(format!("--batch must be 1, 22, or 128 (got {batch})"));
     }
     Ok(Args {
         model,
         scenarios,
         batch,
+        eval_dir,
+        eval_file,
+        eval_chunk,
+        eval_limit,
+        eval_golden_sample,
     })
 }
 
@@ -549,16 +705,26 @@ fn token_char(token: usize) -> String {
 
 fn print_help() {
     println!(
-        "tiny-benchmark — Tiny 2.1 M2 harness\n\
+        "tiny-benchmark — Tiny 2.1 M2 harness and M3 expanded eval\n\
          \n\
          Usage:\n\
            cargo run --release -- --model <TINY.BIN> [--scenarios <scenarios.json>] [--batch 1|22|128]\n\
+           cargo run --release -- --model <TINY.BIN> --eval-dir <facts dir> [--eval-chunk 32] [--eval-limit N] [--eval-golden-sample 22]\n\
+           cargo run --release -- --model <TINY.BIN> --eval-file <facts.txt> [--eval-chunk 32] [--eval-limit N] [--eval-golden-sample 22]\n\
            TINY_BIN=<TINY.BIN> cargo run --release\n\
          \n\
          --model overrides TINY_BIN. There is no default model path.\n\
          --batch 1 without --scenarios runs the built-in France scenario.\n\
          --batch 22 requires --scenarios and runs all entries in file order.\n\
          --batch 128 maps slot i to scenario i % N and is a single labelled run.\n\
-         The model and scenario files are never committed."
+         \n\
+         M3 expanded eval:\n\
+         --eval-dir reads direct .txt children only (case-insensitive, non-recursive).\n\
+         --eval-file reads one .txt file. .tsv and other formats are rejected.\n\
+         --eval-chunk sets concurrent cases per chunk (default 32).\n\
+         --eval-limit evaluates only the first N cases for a smoke run.\n\
+         --eval-golden-sample checks the first N cases against TinyModel::step (default 22; 0 disables).\n\
+         Eval mode is mutually exclusive with --scenarios and --batch. The total wall-clock budget is 10 minutes; an overrun prints a labelled partial result and exits non-zero.\n\
+         Eval reports training-set accuracy, not held-out generalisation. The model and corpus are never committed."
     );
 }
