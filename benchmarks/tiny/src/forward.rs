@@ -288,7 +288,11 @@ fn linear(
     }
 }
 
-fn cpu_table<'a>(weights: &'a ModelWeights<'a>, layer: usize, kind: TableKind) -> &'a Table<'a> {
+pub(crate) fn cpu_table<'a>(
+    weights: &'a ModelWeights<'a>,
+    layer: usize,
+    kind: TableKind,
+) -> &'a Table<'a> {
     if kind == TableKind::Logits {
         return &weights.emb;
     }
@@ -304,7 +308,7 @@ fn cpu_table<'a>(weights: &'a ModelWeights<'a>, layer: usize, kind: TableKind) -
     }
 }
 
-fn packed_table(packed: &PackedModel, layer: usize, kind: TableKind) -> &PackedTable {
+pub(crate) fn packed_table(packed: &PackedModel, layer: usize, kind: TableKind) -> &PackedTable {
     if kind == TableKind::Logits {
         return &packed.logits;
     }
@@ -320,7 +324,7 @@ fn packed_table(packed: &PackedModel, layer: usize, kind: TableKind) -> &PackedT
     }
 }
 
-fn as_d(x: &[f32]) -> Result<&[f32; D], String> {
+pub(crate) fn as_d(x: &[f32]) -> Result<&[f32; D], String> {
     x.try_into()
         .map_err(|_| format!("expected {D} activations, got {}", x.len()))
 }

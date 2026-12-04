@@ -14,11 +14,12 @@ From `benchmarks/tiny`:
 | `lodolite` | `../..` | This repository's core library. |
 | `tiny-core` | `../../../xbox-hv/tiny-rs/tiny-core` | Read-only golden reference. Never edited or forked. |
 | `TINY.BIN` | supplied at runtime | Known local copy: `/Users/jarad/git/tiny-rs-livive-net/dos/TINY.BIN`. |
+| `scenarios.json` | supplied at runtime | Known local copy: `/Users/jarad/git/tiny-rs-livive-net/scenarios.json`. Never committed here. |
 
 No absolute paths appear in `Cargo.toml`. Portable vendoring is deferred until
 the licensing/portability question is resolved by the PM.
 
-## Model
+## Model and scenarios
 
 `TINY.BIN` is **never committed**. Pass it explicitly:
 
@@ -36,26 +37,53 @@ TINY_BIN=/path/to/TINY.BIN cargo run --release
 with a clear message. Model-dependent tests skip with a printed reason when the
 model is absent; they never fail `cargo test`.
 
-## What phase 0 (M1) does
+`scenarios.json` is also never committed. The `--scenarios <path>` parser reads
+only `id`, `question`, `expected`, and optional `category` from the `scenarios`
+array. `--batch 1` without `--scenarios` uses the built-in France prompt;
+`--batch 22` requires the scenario file and runs every entry in file order;
+`--batch 128` maps slot `i` to scenario `i % N`.
 
-1. Parses `TNY2` through `tiny_core::format` and validates the 381,808-byte file
-   and its 96/4/4/256 dimensions.
-2. Reproduces the France answer with `TinyModel::step` as the golden control.
-3. Reimplements the forward orchestration locally, with a CPU control path that
-   uses `tiny_core::math::matvec`, and compares it token-for-token with
-   `TinyModel::step`.
-4. Transposes q/k/v/o/f1/f2/emb into flat `k × n` int8 buffers once at load,
-   keeping each table's per-output-row scale `sw[n]`.
-5. Quantizes activations per row (`sa[m]`) and calls
-   `lodolite::gemm_i8_shadowed`.
-6. With `sa = 1`, checks raw int32 results against a scalar reference and
-   asserts the shadowed cycle tuples for the 16³, 32³, 128³ cubes and for
-   q/k/v/o `m×96×96`, f1 `m×256×96`, f2 `m×96×256`, logits `m×97×96`.
-7. Runs France with per-row activation quantization and reports either exact
-   token match or the first divergence (layer, position, table, error).
+```sh
+# Batch 1: single France latency run
+cargo run --release -- --model /path/to/TINY.BIN
 
-M1 does **not** implement batching, mesh execution, on-array attention, or an
-expanded evaluation set.
+# Batch 22: all scenarios in one lockstep process
+cargo run --release -- --model /path/to/TINY.BIN \
+  --scenarios /path/to/scenarios.json --batch 22
+
+# Batch 128: 5 cycles over the 22 scenarios plus 18 extra slots
+cargo run --release -- --model /path/to/TINY.BIN \
+  --scenarios /path/to/scenarios.json --batch 128
+```
+
+## What M2 does
+
+1. Parses `TNY2` through `tiny_core::format` and validates the 381,808-byte
+   file and its 96/4/4/256 dimensions.
+2. Reproduces each scenario with `TinyModel::step` as the golden control, and
+   with a local token-by-token CPU control path using `tiny_core::math::matvec`.
+   The CPU path must match the golden path token-for-token before any
+   accelerator result is accepted.
+3. Implements batched prefill per sequence (`M = prompt_len`) and lockstep
+   batched decode (`M = live sequences`) in `src/batch.rs`.
+4. Quantizes each activation row (`sa[m]`), calls `gemm_i8_shadowed` once per
+   linear table per step, and dequantizes `raw * sa[m] * sw[n]`.
+5. Keeps attention, RMSNorm, softmax, ReLU, residuals, embedding lookup, and
+   argmax on the host.
+6. Asserts the Q9 cycle tuple for every observed `(m, n, k)`, including the
+   dynamic shrinking `M` during lockstep decode. Useful MACs are `m*n*k`.
+7. Runs the 22 scenarios and the batch-128 slot mapping. Any token divergence
+   prints the first mismatch and exits non-zero; no per-block or QAT fallback is
+   attempted.
+8. Profiles the CPU control path only, with tracing disabled, splitting linear,
+   attention, norm/softmax, and other host time. The profile cannot change
+   outputs.
+9. Prints two separate report tables: accelerator-only (cycles, virtual µs,
+   useful MACs, U-compute, U-total) and host-measured (wall clock, TTFT, tok/s,
+   token match, accuracy).
+
+M2 does **not** implement mesh execution, on-array attention, QAT, per-block
+activation scales, expanded evaluation data, or a weight/KV memory model.
 
 ## Commands
 
@@ -65,24 +93,33 @@ cd benchmarks/tiny
 # Build
 cargo build --release
 
-# Run the harness
-cargo run --release -- --model /path/to/TINY.BIN
-
 # Harness unit/parity tests
 cargo test --release
 
-# Optional model-dependent test
-TINY_BIN=/path/to/TINY.BIN cargo test --release france -- --nocapture
+# Clippy
+cargo clippy --all-targets -- -D warnings
+
+# Run one scenario (France)
+cargo run --release -- --model /path/to/TINY.BIN
+
+# Run all 22 scenarios and batch 128
+cargo run --release -- --model /path/to/TINY.BIN \
+  --scenarios /path/to/scenarios.json --batch 22
+cargo run --release -- --model /path/to/TINY.BIN \
+  --scenarios /path/to/scenarios.json --batch 128
 ```
 
 ## Reporting rule
 
 There are two distinct measurement domains and they are never added together:
 
-- **Accelerator-only:** deterministic virtual cycles, virtual µs, useful MACs,
-  U-compute and U-total.
-- **Host-measured hybrid:** whole-process wall clock, including simulator time,
-  labelled as a host measurement.
+- **Accelerator-only (Table A):** deterministic virtual cycles, virtual µs,
+  useful MACs, U-compute and U-total. Prefill and decode are separate row
+  groups and are never summed into a virtual end-to-end figure.
+- **Host-measured hybrid (Table B):** whole-run wall clock including simulator
+  time, TTFT, per-sequence and aggregate tokens/s, token match, and accuracy.
+  Batch 1/22 use one warm-up plus five measured runs; batch 128 is a single
+  labelled run unless a median fits the documented 10-minute budget.
 
 Wall-clock measurements are not mixed with virtual cycles.
 

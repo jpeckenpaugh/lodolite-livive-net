@@ -7,15 +7,20 @@ use tiny_core::{CTX, VOCAB};
 use crate::forward::{argmax, step, Backend, State};
 use crate::FRANCE_PROMPT;
 
-/// Run the real `tiny-core` state machine on France.
-pub fn golden_france(bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// Run the real `tiny-core` state machine on an arbitrary prompt.
+pub fn golden_prompt(bytes: &[u8], prompt: &str) -> Result<Vec<u8>, String> {
     let mut model =
         TinyModel::from_bytes(bytes).map_err(|e| format!("tiny-core parse failed: {e:?}"))?;
     let mut out = [0_u8; CTX];
     let n = model
-        .think_greedy(FRANCE_PROMPT, &mut out)
+        .think_greedy(prompt, &mut out)
         .map_err(|e| format!("tiny-core inference failed: {e:?}"))?;
     Ok(out[..n].to_vec())
+}
+
+/// Run the real `tiny-core` state machine on France.
+pub fn golden_france(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    golden_prompt(bytes, FRANCE_PROMPT)
 }
 
 /// Run our CPU orchestration (which calls `tiny_core::math::matvec`).

@@ -1,15 +1,23 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tiny_core::format::ModelWeights;
 use tiny_core::{CTX, D, H, HD, HID, L, VOCAB};
 
-use tiny_benchmark::compare;
+use lodolite::VirtualNpu;
+
+use tiny_benchmark::batch::{self, Engine};
 use tiny_benchmark::pack::PackedModel;
 use tiny_benchmark::parity;
+use tiny_benchmark::profile::{Phase as ProfilePhase, Profile};
 use tiny_benchmark::reference;
+use tiny_benchmark::report::{self, HostRow, HostSamples};
+use tiny_benchmark::scenarios::{self, Scenario};
 use tiny_benchmark::{FRANCE_ANSWER, FRANCE_PROMPT};
 
 const EXPECTED_BYTES: usize = 381_808;
+const MEASURE_RUNS: usize = 5;
+const MAX_SINGLE_RUN: Duration = Duration::from_secs(600);
+const PATH_BUDGET: Duration = Duration::from_secs(600);
 
 fn main() {
     if let Err(err) = run() {
@@ -18,15 +26,17 @@ fn main() {
     }
 }
 
+struct Args {
+    model: Option<String>,
+    scenarios: Option<String>,
+    batch: usize,
+}
+
 fn run() -> Result<(), String> {
     let started = Instant::now();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        print_help();
-        return Ok(());
-    }
+    let args = parse_args(std::env::args().skip(1).collect())?;
 
-    let model_path = parse_model_path(&args)?;
+    let model_path = resolve_model_path(args.model.clone())?;
     println!("model: {model_path}");
     let bytes = std::fs::read(&model_path)
         .map_err(|e| format!("failed to read model {model_path}: {e}"))?;
@@ -38,175 +48,465 @@ fn run() -> Result<(), String> {
         "shape: D={D} L={L} H={H} HD={HD} HID={HID} VOCAB={VOCAB} CTX={CTX}; {} bytes",
         bytes.len()
     );
-    println!(
-        "weights: {} int8 values, {} f32 row scales",
-        weight_values(&weights),
-        scale_values(&weights)
-    );
 
-    println!();
-    println!("== golden reference ==");
-    let golden = reference::golden_france(&bytes)?;
-    let golden_text = String::from_utf8_lossy(&golden);
-    println!("prompt: {FRANCE_PROMPT:?}");
-    println!("TinyModel::step output: {golden_text:?}");
-    if golden != FRANCE_ANSWER.as_bytes() {
-        return Err(format!(
-            "golden France output differs from the known reference: got {golden_text:?}"
-        ));
-    }
-
-    println!();
-    println!("== CPU control path ==");
-    let cpu = reference::cpu_france(&weights)?;
-    let cpu_text = String::from_utf8_lossy(&cpu);
-    println!("local orchestration (tiny_core::math::matvec): {cpu_text:?}");
-    if cpu != golden {
-        return Err("CPU control path does not match TinyModel::step token-for-token".into());
-    }
-    println!("CPU control matches TinyModel::step token-for-token");
-
-    println!();
-    println!("== packing ==");
     let pack_start = Instant::now();
     let packed = PackedModel::from_weights(&weights)?;
-    let pack_time = pack_start.elapsed();
     println!(
-        "packed {} layers + logits into flat k x n in {:.3} ms (excluded from accelerator cycles)",
-        packed.layers.len(),
-        pack_time.as_secs_f64() * 1e3
+        "packing: flat k x n tables in {:.3} ms (excluded from accelerator cycles and tail profile)",
+        pack_start.elapsed().as_secs_f64() * 1e3
     );
 
     println!();
-    println!("== parity and exact cycles (sa = 1) ==");
+    println!("== M1 parity and exact cycle gates ==");
     for line in parity::run(&weights, &packed)? {
         println!("PASS  {line}");
     }
 
+    let (scenario_list, scenario_source) = load_scenarios(&args)?;
+    let slots = make_slots(args.batch, scenario_list.len())?;
+    let distinct = distinct_indices(&slots);
     println!();
-    println!("== France with per-row activation quantization ==");
-    let compare_start = Instant::now();
-    let report = compare::france(&bytes, &weights, &packed)?;
-    let compare_wall = compare_start.elapsed();
+    println!(
+        "== scenarios: {} distinct, {} slots (batch {}), source {} ==",
+        distinct.len(),
+        slots.len(),
+        args.batch,
+        scenario_source
+    );
 
-    if !report.cpu_matches_golden {
-        return Err("CPU control path diverged during the lockstep France run".into());
+    println!();
+    println!("== golden reference and token-by-token CPU control ==");
+    let mut sequential_cpu = vec![Vec::new(); scenario_list.len()];
+    for &index in &distinct {
+        let scenario = &scenario_list[index];
+        let golden = reference::golden_prompt(&bytes, &scenario.question)?;
+        let cpu = reference::generate(
+            &weights,
+            &mut tiny_benchmark::forward::Backend::Cpu,
+            &mut tiny_benchmark::forward::State::new(),
+            &scenario.question,
+        )?;
+        if golden != cpu {
+            return Err(format!(
+                "CPU control path diverged from TinyModel::step on scenario {} before accelerator run",
+                scenario.id
+            ));
+        }
+        println!(
+            "  {:<22} golden={:?} cpu={:?} MATCH",
+            scenario.id,
+            String::from_utf8_lossy(&golden),
+            String::from_utf8_lossy(&cpu)
+        );
+        sequential_cpu[index] = cpu;
     }
 
-    let accel_text = String::from_utf8_lossy(&report.accel);
-    println!("accelerator output: {accel_text:?}");
+    println!();
+    println!("== batched prefill + lockstep decode: CPU vs accelerator ==");
+    let mut npu = VirtualNpu::new();
+    let pair_start = Instant::now();
+    let pair = batch::run_pair(
+        &weights,
+        &packed,
+        &mut npu,
+        &slots,
+        &scenario_list,
+        Some(PATH_BUDGET),
+    )?;
+    let pair_wall = pair_start.elapsed();
+    println!(
+        "  decode steps: {}; M range {}..{}; pair wall-clock {:.3} ms",
+        pair.m_history.len(),
+        pair.m_history.iter().copied().min().unwrap_or(0),
+        pair.m_history.iter().copied().max().unwrap_or(0),
+        pair_wall.as_secs_f64() * 1e3
+    );
+    if pair.truncated {
+        return Err(format!(
+            "accelerator/CPU correctness run exceeded the {} s budget; reduced run is not accepted",
+            PATH_BUDGET.as_secs()
+        ));
+    }
 
-    match &report.divergence {
-        None => {
-            println!("RESULT: exact token-for-token match with the CPU/golden reference");
+    // Batched CPU must match token-by-token CPU for every slot.
+    let mut cpu_batch_mismatch = None;
+    for (slot, output) in pair.cpu_outputs.iter().enumerate() {
+        let expected = &sequential_cpu[slots[slot]];
+        if output != expected {
+            cpu_batch_mismatch = Some(format!(
+                "slot {slot} ({}) batched CPU {:?} != token-by-token CPU {:?}",
+                scenario_list[slots[slot]].id,
+                String::from_utf8_lossy(output),
+                String::from_utf8_lossy(expected)
+            ));
+            break;
         }
-        Some(divergence) => {
-            println!("RESULT: FIRST DIVERGENCE (PM fallback decision required)");
+    }
+    if let Some(message) = cpu_batch_mismatch {
+        return Err(message);
+    }
+    println!(
+        "  batched prefill/decode CPU path matches token-by-token CPU for all {} slots",
+        slots.len()
+    );
+
+    // Accelerator must match CPU token-for-token.
+    let mut acc_mismatch = None;
+    for (slot, output) in pair.acc_outputs.iter().enumerate() {
+        if output != &pair.cpu_outputs[slot] {
+            acc_mismatch = Some(format!("slot {slot} accelerator tokens differ from CPU"));
+            break;
+        }
+    }
+
+    report::print_accelerator_table(&pair.metrics.records);
+    println!();
+    report::print_cycle_assertions(&pair.metrics);
+    println!(
+        "  accelerator-vs-CPU logits when tokens match: max_abs={:.6e}, max_rel={:.6e}",
+        pair.max_abs, pair.max_rel
+    );
+
+    if let Some(divergence) = &pair.divergence {
+        println!();
+        println!("RESULT: FIRST TOKEN DIVERGENCE (stopping for PM review; no fallback)");
+        println!(
+            "  scenario {} slot {}: generated index {}, input position {}, M={}",
+            divergence.scenario_id,
+            divergence.slot,
+            divergence.generated_index,
+            divergence.input_position,
+            divergence.m
+        );
+        println!(
+            "  expected token {:?} ({}), got {:?} ({}); score max_abs={:.6e}, max_rel={:.6e}",
+            token_char(divergence.expected_token),
+            divergence.expected_token,
+            token_char(divergence.actual_token),
+            divergence.actual_token,
+            divergence.max_abs,
+            divergence.max_rel
+        );
+        let total_s = started.elapsed().as_secs_f64();
+        println!(
+            "  host wall-clock before divergence: {:.3} ms; whole process {:.3} ms",
+            pair_wall.as_secs_f64() * 1e3,
+            total_s * 1e3
+        );
+        return Err(format!(
+            "token divergence on scenario {} slot {} at generated index {}",
+            divergence.scenario_id, divergence.slot, divergence.generated_index
+        ));
+    }
+    if let Some(message) = acc_mismatch {
+        return Err(message);
+    }
+    println!(
+        "  RESULT: accelerator matches CPU token-for-token on all {} slots",
+        slots.len()
+    );
+
+    // Accuracy is credited once per distinct scenario.
+    let mut correct = 0_usize;
+    for &index in &distinct {
+        let slot = slots.iter().position(|&s| s == index).unwrap();
+        let answer = String::from_utf8_lossy(&pair.acc_outputs[slot]).to_string();
+        let ok = scenarios::is_correct(&answer, &scenario_list[index].expected);
+        if ok {
+            correct += 1;
+        }
+        println!(
+            "  accuracy {:<22} {} answer={:?}",
+            scenario_list[index].id,
+            if ok { "PASS" } else { "MISS" },
+            answer
+        );
+    }
+    let accuracy = format!("{correct}/{}", distinct.len());
+    let match_label = format!("{}/{}", slots.len(), slots.len());
+
+    println!();
+    println!("== host-measured runs (simulator time included) ==");
+    println!(
+        "  warm-up: the CPU/accelerator correctness pass above; batch 1/22 use {} measured runs, batch 128 uses one labelled run unless a median fits the budget",
+        MEASURE_RUNS
+    );
+    let measured_runs = if args.batch == 128 { 1 } else { MEASURE_RUNS };
+    let mut samples = HostSamples::default();
+    for run_index in 0..measured_runs {
+        let mut records = Vec::new();
+        let mut prof = Profile::disabled();
+        let mut engine = Engine::Accel {
+            packed: &packed,
+            npu: &mut npu,
+        };
+        let result = batch::run_engine(
+            &mut engine,
+            &weights,
+            &slots,
+            &scenario_list,
+            &mut records,
+            &mut prof,
+            Some(MAX_SINGLE_RUN),
+        )?;
+        if result.timing.truncated {
+            samples.truncated = true;
             println!(
-                "  input position {} (generated index {}): expected token {:?}, got {:?}",
-                divergence.input_position,
-                divergence.generated_index,
-                token_char(divergence.expected_token),
-                token_char(divergence.actual_token)
+                "  run {} truncated at the {} s budget; labelled as a reduced run",
+                run_index + 1,
+                MAX_SINGLE_RUN.as_secs()
             );
-            println!();
-            println!("  per-table difference at the divergence step:");
-            println!(
-                "  {:<8} {:<8} {:>12} {:>12}",
-                "layer", "table", "max_abs", "max_rel"
-            );
-            let mut worst: Option<&compare::TableError> = None;
-            for error in &divergence.errors {
-                println!(
-                    "  {:<8} {:<8} {:>12.6e} {:>12.6e}",
-                    error
-                        .layer
-                        .map(|l| l.to_string())
-                        .unwrap_or_else(|| "-".to_string()),
-                    error.name,
-                    error.max_abs,
-                    error.max_rel
-                );
-                let replace = match worst {
-                    None => true,
-                    Some(w) => error.max_abs > w.max_abs,
-                };
-                if replace {
-                    worst = Some(error);
+        }
+        for (slot, output) in result.outputs.iter().enumerate() {
+            if output != &pair.acc_outputs[slot] {
+                return Err(format!(
+                    "measured run {} slot {slot} produced different tokens than the correctness pass",
+                    run_index + 1
+                ));
+            }
+        }
+        let decode_s = result.timing.decode_s;
+        let per_seq: Vec<f64> = result
+            .outputs
+            .iter()
+            .map(|o| {
+                if decode_s > 0.0 {
+                    o.len() as f64 / decode_s
+                } else {
+                    0.0
                 }
+            })
+            .collect();
+        samples.push(
+            result.timing.total_s,
+            result.timing.prefill_s,
+            decode_s,
+            result.timing.ttft_s,
+            result.timing.generated,
+            &per_seq,
+        );
+        println!(
+            "  run {}: total {:.3} ms, TTFT {:.3} ms, decode {:.3} ms, {} tokens, {:.1} tok/s",
+            run_index + 1,
+            result.timing.total_s * 1e3,
+            result.timing.ttft_s * 1e3,
+            decode_s * 1e3,
+            result.timing.generated,
+            if decode_s > 0.0 {
+                result.timing.generated as f64 / decode_s
+            } else {
+                0.0
             }
-            if let Some(worst) = worst {
-                println!(
-                    "  largest absolute error: table {} (layer {:?}), max_abs={:.6e}, max_rel={:.6e}",
-                    worst.name, worst.layer, worst.max_abs, worst.max_rel
-                );
-            }
-            if let Some(logits) = divergence.errors.iter().find(|e| e.name == "logits") {
-                println!(
-                    "  final logits: max_abs={:.6e}, max_rel={:.6e}",
-                    logits.max_abs, logits.max_rel
-                );
-            }
-            println!("  no per-block/QAT fallback attempted");
-        }
+        );
     }
+    let note = if samples.truncated {
+        "single labelled reduced run (10 min budget)"
+    } else if measured_runs == 1 {
+        "single labelled run"
+    } else {
+        "median of 5 after warm-up"
+    };
+    let host_rows = [HostRow {
+        label: match args.batch {
+            1 => "batch 1",
+            22 => "batch 22",
+            _ => "batch 128",
+        },
+        samples: &samples,
+        tokens: samples.generated.first().copied().unwrap_or(0),
+        token_match: &match_label,
+        accuracy: &accuracy,
+        note,
+    }];
+    report::print_host_table(&host_rows);
 
     println!();
-    println!("== accelerator-only counters ==");
-    let c = &report.counters;
-    let virtual_us = c.total_cycles as f64 * lodolite::CYCLE_NS / 1_000.0;
+    let profile_slots: Vec<usize> = if scenario_list.len() > 22 {
+        (0..22).collect()
+    } else {
+        (0..scenario_list.len()).collect()
+    };
     println!(
-        "cycles: load={} compute={} total={}",
-        c.load_cycles, c.compute_cycles, c.total_cycles
+        "== CPU-path tail profile ({} scenarios; tracing off; packing excluded) ==",
+        profile_slots.len()
+    );
+    let mut profiles = Vec::new();
+    for _ in 0..MEASURE_RUNS {
+        let mut prof = Profile::enabled();
+        let outputs = batch::run_cpu_profile(&weights, &profile_slots, &scenario_list, &mut prof)?;
+        for (slot, output) in outputs.iter().enumerate() {
+            let expected = &sequential_cpu[profile_slots[slot]];
+            if output != expected {
+                return Err(format!(
+                    "tail-profile CPU run changed the output of scenario {}",
+                    scenario_list[profile_slots[slot]].id
+                ));
+            }
+        }
+        profiles.push(prof);
+    }
+    let profile = Profile::median(profiles);
+    let total_ms = profile.total_ns() as f64 / 1e6;
+    println!("  median over {} CPU-path runs:", MEASURE_RUNS);
+    for (label, phase) in [
+        ("linear", ProfilePhase::Linear),
+        ("attention", ProfilePhase::Attention),
+        ("norm/softmax", ProfilePhase::NormSoftmax),
+        ("other", ProfilePhase::Other),
+    ] {
+        let ns = match phase {
+            ProfilePhase::Linear => profile.linear_ns,
+            ProfilePhase::Attention => profile.attention_ns,
+            ProfilePhase::NormSoftmax => profile.norm_softmax_ns,
+            ProfilePhase::Other => profile.other_ns,
+        };
+        println!(
+            "  {:<12} {:>10.3} ms {:>7.2}%",
+            label,
+            ns as f64 / 1e6,
+            profile.fraction(phase) * 100.0
+        );
+    }
+    println!("  total {:.3} ms", total_ms);
+    let linear_fraction = profile.fraction(ProfilePhase::Linear);
+    let tail_fraction = 1.0 - linear_fraction;
+    let amdahl = if tail_fraction > 0.0 {
+        1.0 / tail_fraction
+    } else {
+        f64::INFINITY
+    };
+    println!(
+        "  Amdahl bound (CPU path): linear={:.2}%, tail={:.2}%, maximum end-to-end speed-up if all linear host time went to zero: {:.3}x",
+        linear_fraction * 100.0,
+        tail_fraction * 100.0,
+        amdahl
+    );
+    println!("  Note: this is a host-wall bound, not a virtual cycle count; the two domains are not added.");
+
+    println!();
+    println!(
+        "== M2 summary: batch {}, {} slots, token match {}, accuracy {}, divergence none ==",
+        args.batch,
+        slots.len(),
+        match_label,
+        accuracy
     );
     println!(
-        "useful MACs: {}; virtual time: {:.3} us at 500 MHz",
-        c.useful_macs, virtual_us
-    );
-    println!(
-        "utilization: U-compute={:.2}%, U-total={:.2}%",
-        ppm(c.useful_macs, c.compute_cycles * lodolite::MACS_PER_CYCLE),
-        ppm(c.useful_macs, c.total_cycles * lodolite::MACS_PER_CYCLE)
-    );
-    println!(
-        "host wall-clock (golden + CPU control + accelerator, lockstep): {:.3} ms",
-        compare_wall.as_secs_f64() * 1e3
-    );
-    println!(
-        "host wall-clock (whole M1 harness): {:.3} ms",
+        "whole-process wall-clock (including load, packing, golden, CPU, simulator, profile): {:.3} ms",
         started.elapsed().as_secs_f64() * 1e3
     );
-
-    println!();
-    if report.divergence.is_some() {
-        println!("M1 exit: divergence reported; stopping for PM review (no fallback).");
-    } else {
-        println!("M1 exit: France matched token-for-token.");
-    }
+    println!("M2 exit: all executed gates passed.");
     Ok(())
 }
 
-fn parse_model_path(args: &[String]) -> Result<String, String> {
+fn parse_args(args: Vec<String>) -> Result<Args, String> {
     let mut model = None;
+    let mut scenarios = None;
+    let mut batch = 1_usize;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => {
+                print_help();
+                std::process::exit(0);
+            }
             "--model" => {
-                let path = args
+                model = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| "--model requires a path".to_string())?
+                        .clone(),
+                );
+                i += 2;
+            }
+            "--scenarios" => {
+                scenarios = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| "--scenarios requires a path".to_string())?
+                        .clone(),
+                );
+                i += 2;
+            }
+            "--batch" => {
+                let value = args
                     .get(i + 1)
-                    .ok_or_else(|| "--model requires a path".to_string())?;
-                model = Some(path.clone());
+                    .ok_or_else(|| "--batch requires 1, 22, or 128".to_string())?;
+                batch = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --batch value {value:?}"))?;
                 i += 2;
             }
             other => return Err(format!("unknown argument {other:?}; try --help")),
         }
     }
-    if let Some(path) = model {
+    if !matches!(batch, 1 | 22 | 128) {
+        return Err(format!("--batch must be 1, 22, or 128 (got {batch})"));
+    }
+    Ok(Args {
+        model,
+        scenarios,
+        batch,
+    })
+}
+
+fn resolve_model_path(arg: Option<String>) -> Result<String, String> {
+    if let Some(path) = arg {
         return Ok(path);
     }
     std::env::var("TINY_BIN").map_err(|_| {
         "no model: pass --model <path> or set TINY_BIN (TINY.BIN is never committed)".to_string()
     })
+}
+
+fn load_scenarios(args: &Args) -> Result<(Vec<Scenario>, String), String> {
+    if let Some(path) = &args.scenarios {
+        let parsed = scenarios::parse_file(path)?;
+        if args.batch == 22 && parsed.len() != 22 {
+            return Err(format!(
+                "--batch 22 expects the 22-scenario file, but {path} contains {} scenarios",
+                parsed.len()
+            ));
+        }
+        return Ok((parsed, path.clone()));
+    }
+    if args.batch != 1 {
+        return Err(format!(
+            "--batch {} requires --scenarios <path> (no scenario data is committed)",
+            args.batch
+        ));
+    }
+    Ok((
+        vec![Scenario {
+            id: "capital-france".to_string(),
+            question: FRANCE_PROMPT.to_string(),
+            expected: vec![FRANCE_ANSWER.to_string(), "Paris.".to_string()],
+            category: Some("countries".to_string()),
+        }],
+        "built-in France fallback".to_string(),
+    ))
+}
+
+fn make_slots(batch: usize, scenario_count: usize) -> Result<Vec<usize>, String> {
+    match batch {
+        1 => Ok(vec![0]),
+        22 => Ok((0..scenario_count).collect()),
+        128 => {
+            if scenario_count == 0 {
+                return Err("cannot build batch 128 from an empty scenario set".to_string());
+            }
+            Ok((0..128).map(|i| i % scenario_count).collect())
+        }
+        _ => Err(format!("unsupported batch {batch}")),
+    }
+}
+
+fn distinct_indices(slots: &[usize]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for &slot in slots {
+        if !out.contains(&slot) {
+            out.push(slot);
+        }
+    }
+    out
 }
 
 fn validate(bytes: &[u8]) -> Result<(), String> {
@@ -231,30 +531,6 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn weight_values(weights: &ModelWeights<'_>) -> usize {
-    let mut total = weights.emb.rows * weights.emb.cols + weights.pos.rows * weights.pos.cols;
-    for layer in &weights.layers {
-        for table in [
-            &layer.wq, &layer.wk, &layer.wv, &layer.wo, &layer.f1, &layer.f2,
-        ] {
-            total += table.rows * table.cols;
-        }
-    }
-    total
-}
-
-fn scale_values(weights: &ModelWeights<'_>) -> usize {
-    let mut total = weights.emb.rows + weights.pos.rows;
-    for layer in &weights.layers {
-        for table in [
-            &layer.wq, &layer.wk, &layer.wv, &layer.wo, &layer.f1, &layer.f2,
-        ] {
-            total += table.rows;
-        }
-    }
-    total
-}
-
 fn token_char(token: usize) -> String {
     if token <= 1 {
         format!("<eos:{token}>")
@@ -263,24 +539,18 @@ fn token_char(token: usize) -> String {
     }
 }
 
-fn ppm(useful: u64, raw: u64) -> f64 {
-    if raw == 0 {
-        0.0
-    } else {
-        useful as f64 / raw as f64 * 100.0
-    }
-}
-
 fn print_help() {
     println!(
-        "tiny-benchmark — Tiny 2.1 M1 harness\n\
+        "tiny-benchmark — Tiny 2.1 M2 harness\n\
          \n\
          Usage:\n\
-           cargo run --release -- --model <TINY.BIN>\n\
+           cargo run --release -- --model <TINY.BIN> [--scenarios <scenarios.json>] [--batch 1|22|128]\n\
            TINY_BIN=<TINY.BIN> cargo run --release\n\
          \n\
-         --model overrides TINY_BIN. There is no default model path. The model\n\
-         file is never committed. See README.md for the required sibling\n\
-         checkouts of lodolite and tiny-core."
+         --model overrides TINY_BIN. There is no default model path.\n\
+         --batch 1 without --scenarios runs the built-in France scenario.\n\
+         --batch 22 requires --scenarios and runs all entries in file order.\n\
+         --batch 128 maps slot i to scenario i % N and is a single labelled run.\n\
+         The model and scenario files are never committed."
     );
 }
