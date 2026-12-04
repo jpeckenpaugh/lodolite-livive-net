@@ -440,26 +440,9 @@ pub fn prefill(
         prof.stop(ProfilePhase::Other, timer);
     }
 
-    let timer = prof.start();
-    for row in 0..m {
-        rmsnorm(
-            as_d(&bx[row * D..(row + 1) * D])?,
-            &weights.gf,
-            as_d_mut(&mut bh[row * D..(row + 1) * D])?,
-        );
-    }
-    prof.stop(ProfilePhase::NormSoftmax, timer);
-    let _logits = engine.linear(
-        weights,
-        0,
-        TableKind::Logits,
-        &bh,
-        m,
-        RunPhase::Prefill,
-        records,
-        prof,
-    )?;
-
+    // The final RMSNorm + logits projection are intentionally not computed
+    // here. The first decode step consumes EOS and produces the first score;
+    // prefill only needs to leave the KV cache and position ready for it.
     state.pos = m;
     state.last_token = 1; // EOS is the first decode token.
     state.prompt_len = m;
