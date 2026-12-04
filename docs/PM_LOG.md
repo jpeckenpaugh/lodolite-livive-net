@@ -130,4 +130,7 @@ This log is durable; do not rewrite history, append entries.
 - Fixed stale `github.com/jarad` links to the real
   `github.com/jpeckenpaugh` repository in `index.html`, `Cargo.toml`, and
   `web/README.md`.
-- Next: commit results/docs, push main, verify https://lodolite.livive.net/.
+- Pushed `main` (`77e3fa0`); GitHub Pages rebuilt. Verified live
+  https://lodolite.livive.net/: new page served, WASM/model/scenarios load,
+  France exact (2,859,006 cycles / 5,718.012 µs / 21,909,312 MACs / 3.11% /
+  2.99%), 4 bench rows PASS, console clean.

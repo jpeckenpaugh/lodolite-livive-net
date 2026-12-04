@@ -182,4 +182,6 @@ Local browser verification passed:
 - Console clean; model-fetch fallback tested with a local file.
 - Browser host measurement: ~1.34–1.36 s total, ~0.67 s TTFT, ~45 tok/s;
   labeled as host wall-clock only.
-- Live deployment: pending final push/verification.
+- Live deployment verified at <https://lodolite.livive.net/>: page loads,
+  WASM 37,859 B, model fetched, France returns the exact answer and M1 totals,
+  microbench rows all PASS, console clean.
