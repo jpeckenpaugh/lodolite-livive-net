@@ -80,3 +80,17 @@ This log is durable; do not rewrite history, append entries.
   metric.
 - Next decision is product-level: mesh/throughput, expanded evaluation, or
   stop after live testing. No blocker.
+
+## 2026-12-04 — M3 scope: expanded eval + browser demo
+
+- User authorised M3 and requested a live browser demo at
+  https://lodolite.livive.net/ using WASM.
+- Created `docs/M3_EXPANDED_EVAL.md`: MIT-only `.txt` facts, external
+  `--eval-dir`/`--eval-file`, chunked deterministic evaluation, training-set
+  accuracy caveat.
+- Created `docs/WEB_DEMO.md`: root `index.html`, `web/` static assets, raw
+  `web/wasm` crate, runtime fetch of TINY.BIN/scenarios from tiny.livive.net,
+  streaming Tiny runner and array microbenchmarks, separate virtual/host
+  metrics, commit compiled WASM, verify live deployment.
+- No human-in-the-loop blocker. Next: two fresh interrogation cycles (eval and
+  web demo), then implementation.
