@@ -48,7 +48,7 @@ pub mod scheduler;
 
 pub use array::{BoundaryIn, CoreState, Counters, VirtualNpu};
 pub use mac::{ControlSignal, MacCore};
-pub use scheduler::{conv3x3, gemm_i8};
+pub use scheduler::{conv3x3, conv3x3_streamed, gemm_i8, gemm_i8_streamed};
 
 /// Edge length of the square systolic array (rows and columns).
 pub const DIM: usize = 16;

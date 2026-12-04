@@ -28,12 +28,16 @@ cargo build --target wasm32-unknown-unknown
 
 # Run the manual workload benchmark table
 cargo bench --bench workloads
+
+# Run the v2a M-streaming U(T) and tiled-vs-streamed tables
+cargo bench --bench streaming
 ```
 
-The benchmark target is declared with `harness = false` and prints a table
-covering a small dense GEMM, a 3×3 valid convolution, and a larger GEMM. It
-validates every simulator result against a naive scalar `i32` reference once
-before timing, warms up, and reports the median of five runs.
+Benchmark targets are declared with `harness = false`. The workload table
+covers a small dense GEMM, a 3×3 valid convolution, and a larger GEMM; the
+streaming table is described below. Both validate every simulator result
+against a naive scalar `i32` reference once before timing, warm up, and report
+the median of five runs.
 
 ## Public constants
 
@@ -92,6 +96,54 @@ Both schedulers reset the datapath before each tile's compute phase, leaving
 stationary weights intact. They report only real (padding-excluded) MACs:
 `valid_m × valid_n × valid_k` per GEMM tile and `valid_positions × 9` per
 convolution tile, so a fully-populated 16 × 16 × 16 GEMM tile contributes 4096.
+
+### v2a — M-streaming (additive)
+
+v2a adds `gemm_i8_streamed` and `conv3x3_streamed` alongside the v1 API. The v1
+`gemm_i8`/`conv3x3` implementations, their exact-cycle tests, and their behavior
+are **untouched**; callers opt into streaming explicitly.
+
+Instead of isolating every 16-row M tile, the streamed schedulers keep the
+K-tile → N-tile order and push the entire **real** M dimension through the array
+after one weight load and one datapath reset. There is no reset between output
+rows, and M is never rounded up to a multiple of 16.
+
+**Cycle law per weight residency.** One M-value stream forces one weight
+residency:
+
+- load: `16` cycles
+- compute: `M + 31` cycles (15-tick fill + M rows + 16-tick drain)
+- total: `M + 47` cycles
+
+For a full stream of `M = 16T` rows (T M-tiles) this is `16T + 31` compute and
+`16T + 47` total. The tiled v1 path on the same shape takes `16 + 47T` total,
+because every tile pays an isolated fill/drain.
+
+**Utilization laws.** Compute-only utilization counts only compute cycles:
+`U_compute = useful / (compute_cycles × 256) = 16T / (16T + 31)`. Load-inclusive
+utilization also charges the one-time weight load:
+`U_total = useful / (total_cycles × 256) = 16T / (16T + 47)`. Compute-only
+utilization is the right basis for comparing streams to the array's peak;
+load-inclusive utilization is the right basis for end-to-end latency.
+
+Checkpoints (N = 16, K = 16 unless noted):
+
+| Case | M | Load | Compute | Total | Useful MACs | U-compute | U-total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `T = 1` | 16 | 16 | 47 | 63 | 4,096 | 34.04% | 25.40% |
+| `T = 16` | 256 | 16 | 287 | 303 | 65,536 | 89.20% | 84.49% |
+| `T = 64` | 1,024 | 16 | 1,055 | 1,071 | 262,144 | 97.06% | 95.61% |
+| conv 64×64 | 3,844 | 16 | 3,875 | 3,891 | 34,596 | 3.49% | 3.47% |
+
+`cargo bench --bench streaming` prints two tables: the `U(T)` curve for
+`T = 1,2,4,8,16,32,64` (including the theoretical `16T/(16T+31)` and
+`16T/(16T+47)` values) and a tiled-vs-streamed comparison for 32³, 128³, and
+3×3 valid convolution on 64×64. The benchmark validates every output against a
+naive `i32` reference and asserts the exact cycle tuples before printing.
+
+Cycle-derived utilization and virtual µs are exact; simulator wall-clock time is
+noisy and is reported as a median of at least five runs after warmup. Treat the
+sim/virtual ratio as a host-speed observation, not a hardware property.
 
 ## Deviations from `concept.md`
 

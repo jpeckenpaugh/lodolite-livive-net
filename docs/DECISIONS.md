@@ -164,3 +164,38 @@ pub fn conv3x3(npu: &mut VirtualNpu, img: &[i8], kernel: &[i8; 9], out: &mut [i3
 4. No saturation is reachable or implemented (spec's use of "saturation" is treated as "extreme values").
 5. Scenario B uses valid padding (62×62 output), which is what yields 241 tiles.
 6. Grayscale `u8 → i8` mapping is `p as i16 - 128`, applied by the caller/bench.
+
+## 9. v2a — M-streaming scheduler (accepted)
+
+Additive API; the v1 `gemm_i8`/`conv3x3` implementations and their exact-cycle tests remain unchanged.
+
+```rust
+pub fn gemm_i8_streamed(npu: &mut VirtualNpu, a: &[i8], b: &[i8], c: &mut [i32], m: usize, n: usize, k: usize);
+pub fn conv3x3_streamed(npu: &mut VirtualNpu, img: &[i8], kernel: &[i8; 9], out: &mut [i32], h: usize, w: usize);
+```
+
+Semantics:
+
+- Loop order is **K-tile → N-tile → one continuous M stream**. A weight change forces a new stream.
+- Per `(k_tile, n_tile)`: load the weight tile (16 ticks), call `reset_datapath()` **once**, then run a single compute loop of **`M + 31` ticks** where `M` is the number of *real* output rows (never rounded up to 16). No `reset_datapath` between rows.
+- West input at tick `t`: row `kk` receives `A[(t - kk)][k_tile*16 + kk]` when `0 <= t - kk < M`, else `0`.
+- Capture after each `step()`: for `n in 0..16`, `m = t - 16 - n`; if `0 <= m < M` and `n_tile*16 + n < N`, accumulate `south_outputs()[n]` into `C[m*N + n_tile*16 + n]`. Each `(t, n)` yields exactly one `(m, n)`, so no duplicates.
+- Cycle accounting per residency: **load 16, compute `M + 31`, total `M + 47`**. For `M = 16T`: compute `16T + 31`, total `16T + 47`.
+- The array self-drains: after the final `M + 31` tick every `psum` is zero, so valid outputs cannot be contaminated by the previous stream. The per-residency reset is for isolation/observability, not correctness.
+- `useful_macs`: record once per residency as `M * valid_n * valid_k`, where `valid_n = min(16, N - n_tile*16)` and `valid_k = min(16, K - k_tile*16)`. Summed over all residencies this is exactly `M*N*K` (padding excluded).
+- `conv3x3_streamed`: `M = (h-2)*(w-2)` real positions, `K = 9` padded to 16, `N = 1` padded to 16; compute `M + 31`, total `M + 47`, useful `M * 9`; only column 0 is captured.
+- Buffers, accumulation-into-caller, panic and `no_std` contracts are identical to v1. No `alloc`.
+
+Checkpoints (N = 16, K = 16, one residency):
+
+| Case | M | Load | Compute | Total | Useful MACs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 16×16×16 | 16 | 16 | 47 | 63 | 4,096 |
+| 32×16×16 | 32 | 16 | 63 | 79 | 8,192 |
+| T = 16 stream | 256 | 16 | 287 | 303 | 65,536 |
+| T = 64 stream | 1,024 | 16 | 1,055 | 1,071 | 262,144 |
+| conv 64×64 | 3,844 | 16 | 3,875 | 3,891 | 34,596 |
+
+- Utilization bases: compute-only `useful / (compute_cycles * 256)`; load-inclusive `useful / (total_cycles * 256)`. The `16T/(16T+31)` and `16T/(16T+47)` laws describe these respectively for a full `M = 16T` stream.
+- `benches/streaming.rs` (`harness = false`) reports `T = 1,2,4,8,16,32,64` with tiled-vs-streamed comparison; cycle-derived utilization is exact, wall-clock is median-of-≥5.
+- `tests/streaming.rs` asserts the counter tuples and bit-exact equivalence to the naive reference for `T = 1..=64`, non-multiple `M`, `K > 16`, `N > 16`, extreme values, and `conv3x3_streamed` on non-square images.
