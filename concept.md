@@ -92,7 +92,7 @@ Implement three deterministic benchmark workloads comparing **Host Wall-Clock Ti
 
 ## Revision 01 — Scaling via Folding & Divide-and-Conquer
 
-**Status:** **v2a is implemented** — `gemm_i8_streamed` and `conv3x3_streamed` ship as additive APIs and the `U(T)` report is produced by `benches/streaming.rs`. v2b (shadow weights) and v2c (mesh / K-chain) remain proposed. The v1 specification in §1–§6 and its implemented baseline remain authoritative; the v2 acceptance criteria below are unchanged and only partially satisfied by v2a.
+**Status:** **v2a and v2b are implemented** — `gemm_i8_streamed` and `conv3x3_streamed` ship as additive APIs with the `U(T)` report in `benches/streaming.rs`, and shadow weights ship as the additive `gemm_i8_shadowed` scheduler with its report in `benches/shadow.rs`. v2c (mesh / K-chain) remains proposed. The v1 specification in §1–§6 and its implemented baseline remain authoritative; the v2 acceptance criteria below are unchanged.
 
 ### 1. Scale Model & Reference Numbers
 

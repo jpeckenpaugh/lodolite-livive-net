@@ -266,6 +266,146 @@ pub fn gemm_i8_streamed(
     }
 }
 
+/// Streams the real `M` dimension while overlapping the next weight load.
+///
+/// Row-major `a`: `m×k`, `b`: `k×n`, `c`: `m×n`. `c` must be zeroed by the
+/// caller; results accumulate into it. This is the v2b shadow-weight companion
+/// to [`gemm_i8_streamed`]; the v1/v2a functions are unchanged.
+///
+/// The tile order and bit-exact semantics match [`gemm_i8_streamed`]: there are
+/// `R = ceil(k/16) * ceil(n/16)` weight residencies, indexed `r` with
+/// `k_tile = r / n_tiles` and `n_tile = r % n_tiles`. The first residency
+/// performs an explicit 16-tick [`VirtualNpu::load_weight_tile`] followed by a
+/// datapath reset; every residency then streams `m + 31` compute ticks.
+///
+/// During the first 16 ticks of every non-final residency the signal is
+/// [`ControlSignal::ComputeLoadShadow`], and the north weight bus carries the
+/// **next** tile's reversed logical row (`DIM - 1 - t`). This hides the load
+/// behind computation. After all `m + 31` compute ticks (so every south
+/// capture, including `C[m-1][15]`, is complete), the datapath is reset and,
+/// if another residency follows, one [`VirtualNpu::swap_weights`] tick
+/// promotes the preloaded tile.
+///
+/// Each residency records `m * valid_n * valid_k` real multiply-accumulate
+/// operations (padding excluded), so the total is exactly `m * n * k`; shadow
+/// ticks record nothing.
+///
+/// Cycle accounting for `R` residencies is `load = 16 + (R - 1)`,
+/// `compute = R * (m + 31)`, and
+/// `total = 16 + R * (m + 31) + (R - 1)`. For `R = 1` this is exactly the
+/// [`gemm_i8_streamed`] cycle shape.
+///
+/// # Panics
+///
+/// Panics if `a`, `b`, or `c` is too short for the declared dimensions
+/// (`m * k`, `k * n`, and `m * n` elements respectively). Values `m == 0`,
+/// `n == 0`, or `k == 0` return immediately.
+pub fn gemm_i8_shadowed(
+    npu: &mut VirtualNpu,
+    a: &[i8],
+    b: &[i8],
+    c: &mut [i32],
+    m: usize,
+    n: usize,
+    k: usize,
+) {
+    if m == 0 || n == 0 || k == 0 {
+        return;
+    }
+
+    let n_tiles = ceil_div(n);
+    let k_tiles = ceil_div(k);
+    let residencies = k_tiles * n_tiles;
+
+    for r in 0..residencies {
+        let k_tile = r / n_tiles;
+        let n_tile = r % n_tiles;
+
+        if r == 0 {
+            let mut weight = [[0i8; DIM]; DIM];
+            for (kk, row) in weight.iter_mut().enumerate() {
+                let k_index = k_tile * DIM + kk;
+                for (nn, cell) in row.iter_mut().enumerate() {
+                    let n_index = n_tile * DIM + nn;
+                    if k_index < k && n_index < n {
+                        *cell = b[k_index * n + n_index];
+                    }
+                }
+            }
+            npu.load_weight_tile(&weight);
+        }
+        npu.reset_datapath();
+
+        let next_k_tile = (r + 1) / n_tiles;
+        let next_n_tile = (r + 1) % n_tiles;
+        let has_next = r + 1 < residencies;
+
+        // One continuous stream: M output rows plus 2*DIM - 1 tail ticks.
+        for tick in 0..m + 2 * DIM - 1 {
+            let mut input = BoundaryIn::default();
+            for (kk, west) in input.west.iter_mut().enumerate() {
+                let src = tick as isize - kk as isize;
+                if (0..m as isize).contains(&src) {
+                    let col = k_tile * DIM + kk;
+                    if col < k {
+                        *west = a[src as usize * k + col];
+                    }
+                }
+            }
+
+            let preload = has_next && tick < DIM;
+            if preload {
+                let logical = DIM - 1 - tick;
+                let next_k_index = next_k_tile * DIM + logical;
+                if next_k_index < k {
+                    for (nn, cell) in input.weight_north.iter_mut().enumerate() {
+                        let next_n_index = next_n_tile * DIM + nn;
+                        if next_n_index < n {
+                            *cell = b[next_k_index * n + next_n_index];
+                        }
+                    }
+                }
+            }
+
+            let ctrl = if preload {
+                ControlSignal::ComputeLoadShadow
+            } else {
+                ControlSignal::Compute
+            };
+            npu.step(ctrl, input);
+
+            let outputs = npu.south_outputs();
+            for (nn, &value) in outputs.iter().enumerate() {
+                let src = tick as isize - DIM as isize - nn as isize;
+                if (0..m as isize).contains(&src) {
+                    let col = n_tile * DIM + nn;
+                    if col < n {
+                        c[src as usize * n + col] += value;
+                    }
+                }
+            }
+        }
+
+        let valid_n = (n - n_tile * DIM).min(DIM);
+        let valid_k = (k - k_tile * DIM).min(DIM);
+        npu.record_useful((m * valid_n * valid_k) as u64);
+
+        // Every capture is complete; the stream has fully drained. Only when a
+        // next residency will be swapped in do we reset the datapath, then
+        // promote the preloaded tile. On the final residency the output pins
+        // are left visible, matching `gemm_i8_streamed`.
+        debug_assert_eq!(
+            npu.psum_grid(),
+            [[0i32; DIM]; DIM],
+            "stream did not drain before the swap boundary"
+        );
+        if has_next {
+            npu.reset_datapath();
+            npu.swap_weights();
+        }
+    }
+}
+
 /// Streams every real output position of a valid 3×3 convolution continuously.
 ///
 /// Valid (no) padding, stride 1, 3×3. `img` is `h×w` row-major `i8` (grayscale

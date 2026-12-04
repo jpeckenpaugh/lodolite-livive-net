@@ -41,9 +41,13 @@ pub struct CoreState {
 pub struct Counters {
     /// Total number of [`VirtualNpu::step`] calls.
     pub total_cycles: u64,
-    /// Ticks executed with [`ControlSignal::LoadWeight`].
+    /// Weight-pipeline ticks: [`ControlSignal::LoadWeight`],
+    /// [`ControlSignal::LoadShadow`], and [`ControlSignal::SwapWeight`].
+    ///
+    /// This counts pipeline ticks, not the number of tile loads.
     pub load_cycles: u64,
-    /// Ticks executed with [`ControlSignal::Compute`].
+    /// Ticks that perform a compute step: [`ControlSignal::Compute`] and
+    /// [`ControlSignal::ComputeLoadShadow`].
     pub compute_cycles: u64,
     /// Ticks executed with [`ControlSignal::Stall`].
     pub stall_cycles: u64,
@@ -93,10 +97,13 @@ impl VirtualNpu {
     ///   `snap[r][c - 1].act_latch`;
     /// - `north_psum = 0` at `r == 0`, else `snap[r - 1][c].psum`;
     /// - `north_weight = input.weight_north[c]` at `r == 0`, else
-    ///   `snap[r - 1][c].weight`.
+    ///   `snap[r - 1][c].weight`;
+    /// - `north_shadow = input.weight_north[c]` at `r == 0`, else
+    ///   `snap[r - 1][c].shadow_weight`.
     ///
-    /// On [`ControlSignal::Compute`] only, the south output-pin register latches
-    /// the **previous** tick's row-15 snapshot (`south_out[c] =
+    /// On any compute signal ([`ControlSignal::is_compute`]: `Compute` and
+    /// `ComputeLoadShadow`), the south output-pin register latches the
+    /// **previous** tick's row-15 snapshot (`south_out[c] =
     /// snap[DIM - 1][c].psum`) and the east debug outputs latch the
     /// just-committed east edge activations.
     ///
@@ -118,13 +125,16 @@ impl VirtualNpu {
                 };
                 let north_psum = north_row.map_or(0, |row| row[c].psum);
                 let north_weight = north_row.map_or(input.weight_north[c], |row| row[c].weight);
-                core.tick(ctrl, west_act, north_psum, north_weight);
+                let north_shadow =
+                    north_row.map_or(input.weight_north[c], |row| row[c].shadow_weight);
+                core.tick_with_shadow(ctrl, west_act, north_psum, north_weight, north_shadow);
             }
         }
 
-        if ctrl == ControlSignal::Compute {
+        if ctrl.is_compute() {
             // Output-pin stage: read the pre-edge row-15 accumulator, which is
-            // why a tile needs a 47th compute tick.
+            // why a tile needs a 47th compute tick. `ComputeLoadShadow` is a
+            // compute tick and must drive this stage too.
             for (out, src) in self.south_out.iter_mut().zip(snap[DIM - 1].iter()) {
                 *out = src.psum;
             }
@@ -136,8 +146,12 @@ impl VirtualNpu {
         self.counters.total_cycles += 1;
         match ctrl {
             ControlSignal::Stall => self.counters.stall_cycles += 1,
-            ControlSignal::LoadWeight => self.counters.load_cycles += 1,
-            ControlSignal::Compute => self.counters.compute_cycles += 1,
+            ControlSignal::LoadWeight | ControlSignal::LoadShadow | ControlSignal::SwapWeight => {
+                self.counters.load_cycles += 1;
+            }
+            ControlSignal::Compute | ControlSignal::ComputeLoadShadow => {
+                self.counters.compute_cycles += 1;
+            }
         }
         self.counters.raw_macs += MACS_PER_CYCLE;
     }
@@ -183,6 +197,17 @@ impl VirtualNpu {
         grid
     }
 
+    /// Returns a full snapshot of the shadow-weight grid, indexed `[row][col]`.
+    pub fn shadow_grid(&self) -> [[i8; DIM]; DIM] {
+        let mut grid = [[0i8; DIM]; DIM];
+        for (r, grid_row) in grid.iter_mut().enumerate() {
+            for (c, cell) in grid_row.iter_mut().enumerate() {
+                *cell = self.cores[r][c].shadow_weight;
+            }
+        }
+        grid
+    }
+
     /// Returns a full snapshot of the partial-sum grid, indexed `[row][col]`.
     pub fn psum_grid(&self) -> [[i32; DIM]; DIM] {
         let mut grid = [[0i32; DIM]; DIM];
@@ -210,7 +235,7 @@ impl VirtualNpu {
     }
 
     /// Clears the datapath (activation latches, partial sums, output registers)
-    /// while leaving stationary weights and telemetry untouched.
+    /// while leaving both active and shadow weights, and telemetry, untouched.
     ///
     /// Call this before the compute phase of each tile so that tile boundaries
     /// are isolated and intermediate array state is independent of prior tiles.
@@ -263,6 +288,31 @@ impl VirtualNpu {
             };
             self.step(ControlSignal::LoadWeight, input);
         }
+    }
+
+    /// Loads a full weight tile into the shadow registers.
+    ///
+    /// Feeds the north edge in reversed logical-row order: at tick `t`
+    /// (`0..16`) the boundary receives logical row `DIM - 1 - t`. After 16
+    /// ticks core `(r, c)` holds `w[r][c]` in `shadow_weight`; active weights,
+    /// activations, and partial sums are untouched.
+    pub fn load_shadow_tile(&mut self, w: &[[i8; DIM]; DIM]) {
+        for t in 0..DIM {
+            let logical = DIM - 1 - t;
+            let input = BoundaryIn {
+                west: [0; DIM],
+                weight_north: w[logical],
+            };
+            self.step(ControlSignal::LoadShadow, input);
+        }
+    }
+
+    /// Promotes every shadow weight to the active weight register.
+    ///
+    /// Costs exactly one [`ControlSignal::SwapWeight`] tick and leaves all
+    /// other registers (including the shadow itself) unchanged.
+    pub fn swap_weights(&mut self) {
+        self.step(ControlSignal::SwapWeight, BoundaryIn::default());
     }
 }
 
@@ -412,5 +462,154 @@ mod tests {
         // raw = 47 * 256 = 12032; useful = 4096.
         assert_eq!(npu.utilization_ppm(), 4096 * 1_000_000 / (47 * 256));
         assert_eq!(npu.compute_utilization_ppm(), 4096 * 1_000_000 / (47 * 256));
+    }
+
+    #[test]
+    fn shadow_load_reversal_settles_correctly() {
+        let w = sample_weights();
+        let mut npu = VirtualNpu::new();
+        npu.load_shadow_tile(&w);
+        assert_eq!(npu.shadow_grid(), w);
+        // Active weights are untouched by a shadow load.
+        for r in 0..DIM {
+            for c in 0..DIM {
+                assert_eq!(npu.core_state(r, c).weight, 0, "({r},{c})");
+            }
+        }
+        assert_eq!(npu.counters().load_cycles, LOAD_CYCLES);
+        assert_eq!(npu.counters().total_cycles, LOAD_CYCLES);
+    }
+
+    #[test]
+    fn swap_promotes_shadow_to_active() {
+        let w = sample_weights();
+        let mut npu = VirtualNpu::new();
+        npu.load_shadow_tile(&w);
+        npu.swap_weights();
+        for (r, row) in w.iter().enumerate() {
+            for (c, &expected) in row.iter().enumerate() {
+                assert_eq!(npu.core_state(r, c).weight, expected, "({r},{c})");
+            }
+        }
+        assert_eq!(npu.shadow_grid(), w, "swap must leave shadow unchanged");
+        assert_eq!(npu.counters().load_cycles, LOAD_CYCLES + 1);
+    }
+
+    #[test]
+    fn reset_preserves_weight_and_shadow() {
+        let active = sample_weights();
+        let shadow = {
+            let mut s = sample_weights();
+            for (r, row) in s.iter_mut().enumerate() {
+                for (c, v) in row.iter_mut().enumerate() {
+                    *v = (r as i8).wrapping_mul(3).wrapping_add(c as i8);
+                }
+            }
+            s
+        };
+        let mut npu = VirtualNpu::new();
+        npu.load_weight_tile(&active);
+        npu.load_shadow_tile(&shadow);
+        npu.step(ControlSignal::Compute, BoundaryIn::default());
+
+        npu.reset_datapath();
+
+        for (r, row) in active.iter().enumerate() {
+            for (c, &expected) in row.iter().enumerate() {
+                assert_eq!(npu.core_state(r, c).weight, expected, "weight ({r},{c})");
+                assert_eq!(npu.core_state(r, c).act_latch, 0);
+                assert_eq!(npu.core_state(r, c).psum, 0);
+            }
+        }
+        assert_eq!(npu.shadow_grid(), shadow);
+        assert_eq!(npu.south_outputs(), [0; DIM]);
+        assert_eq!(npu.east_outputs(), [0; DIM]);
+    }
+
+    #[test]
+    fn load_weight_tile_preserves_shadow() {
+        let shadow = sample_weights();
+        let mut npu = VirtualNpu::new();
+        npu.load_shadow_tile(&shadow);
+        let active = {
+            let mut w = sample_weights();
+            for row in w.iter_mut() {
+                for v in row.iter_mut() {
+                    *v = v.wrapping_neg();
+                }
+            }
+            w
+        };
+        npu.load_weight_tile(&active);
+        assert_eq!(npu.shadow_grid(), shadow);
+        for (r, row) in active.iter().enumerate() {
+            for (c, &expected) in row.iter().enumerate() {
+                assert_eq!(npu.core_state(r, c).weight, expected, "({r},{c})");
+            }
+        }
+    }
+
+    #[test]
+    fn compute_load_shadow_drives_south_output_pin() {
+        let mut weight = [[0i8; DIM]; DIM];
+        for row in weight.iter_mut() {
+            for cell in row.iter_mut() {
+                *cell = 3;
+            }
+        }
+        let mut npu = VirtualNpu::new();
+        npu.load_weight_tile(&weight);
+        npu.reset_datapath();
+
+        // Stream 16 rows of activations, all equal to 2, using overlapped
+        // compute ticks. C[15][15] = 16 * 3 * 2 = 96.
+        let mut shadow = [[0i8; DIM]; DIM];
+        for (r, row) in shadow.iter_mut().enumerate() {
+            for (c, cell) in row.iter_mut().enumerate() {
+                *cell = (r + c) as i8;
+            }
+        }
+        let mut last = [0i32; DIM];
+        for tick in 0..COMPUTE_CYCLES as usize {
+            let mut input = BoundaryIn::default();
+            for (k, west) in input.west.iter_mut().enumerate() {
+                let m = tick as isize - k as isize;
+                if (0..DIM as isize).contains(&m) {
+                    *west = 2;
+                }
+            }
+            let ctrl = if tick < DIM {
+                input.weight_north = shadow[DIM - 1 - tick];
+                ControlSignal::ComputeLoadShadow
+            } else {
+                ControlSignal::Compute
+            };
+            npu.step(ctrl, input);
+            last = npu.south_outputs();
+        }
+        assert_eq!(last[15], 96, "ComputeLoadShadow must clock the output pin");
+        assert_eq!(npu.shadow_grid(), shadow);
+    }
+
+    #[test]
+    fn counters_map_new_signals() {
+        let mut npu = VirtualNpu::new();
+        npu.step(ControlSignal::LoadWeight, BoundaryIn::default());
+        npu.step(ControlSignal::LoadShadow, BoundaryIn::default());
+        npu.step(ControlSignal::SwapWeight, BoundaryIn::default());
+        npu.step(ControlSignal::Compute, BoundaryIn::default());
+        npu.step(ControlSignal::ComputeLoadShadow, BoundaryIn::default());
+        npu.step(ControlSignal::Stall, BoundaryIn::default());
+
+        let c = npu.counters();
+        assert_eq!(c.load_cycles, 3);
+        assert_eq!(c.compute_cycles, 2);
+        assert_eq!(c.stall_cycles, 1);
+        assert_eq!(c.total_cycles, 6);
+        assert_eq!(
+            c.total_cycles,
+            c.load_cycles + c.compute_cycles + c.stall_cycles
+        );
+        assert_eq!(c.raw_macs, 6 * MACS_PER_CYCLE);
     }
 }

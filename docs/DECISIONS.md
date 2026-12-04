@@ -199,3 +199,72 @@ Checkpoints (N = 16, K = 16, one residency):
 - Utilization bases: compute-only `useful / (compute_cycles * 256)`; load-inclusive `useful / (total_cycles * 256)`. The `16T/(16T+31)` and `16T/(16T+47)` laws describe these respectively for a full `M = 16T` stream.
 - `benches/streaming.rs` (`harness = false`) reports `T = 1,2,4,8,16,32,64` with tiled-vs-streamed comparison; cycle-derived utilization is exact, wall-clock is median-of-≥5.
 - `tests/streaming.rs` asserts the counter tuples and bit-exact equivalence to the naive reference for `T = 1..=64`, non-multiple `M`, `K > 16`, `N > 16`, extreme values, and `conv3x3_streamed` on non-square images.
+
+## 10. v2b — Shadow weights (accepted)
+
+Additive scheduler, but an intentional interface extension: `MacCore` gains a public field, `ControlSignal` gains variants, and `VirtualNpu` gains helpers. External exhaustive matches/struct literals must be updated.
+
+### 10.1 Registers and FSM
+
+```rust
+pub struct MacCore {
+    pub act_latch: i8,
+    pub weight: i8,
+    pub shadow_weight: i8, // NEW; fits existing padding, core stays 8 bytes
+    pub psum: i32,
+}
+```
+
+- `MacCore::tick_with_shadow(ctrl, west_act, north_psum, north_weight, north_shadow)` is the full FSM.
+- `MacCore::tick(...)` remains as a v1-compatible wrapper with `north_shadow = 0`; it `debug_assert!`s that `ctrl` is not a shadow variant.
+- New signals, exclusive per tick:
+  - `LoadShadow`: `shadow_weight = north_shadow`; `act_latch`, `weight`, `psum` unchanged.
+  - `ComputeLoadShadow`: `act_latch = west_act`; `psum = north_psum + west_act * weight`; `shadow_weight = north_shadow`. **This is a compute tick and MUST drive the south output-pin stage.**
+  - `SwapWeight`: `weight = shadow_weight`; all other registers unchanged. Costs one cycle.
+- `ControlSignal::is_compute()` returns true for `Compute` and `ComputeLoadShadow`. `VirtualNpu::step` uses it for the south output-pin/east-output block and for `compute_cycles`; the array must not gate the pin on `== Compute` alone.
+- `BoundaryIn::weight_north` is the single **north weight bus**. On `LoadWeight` it feeds `weight`; on `LoadShadow`/`ComputeLoadShadow` it feeds `shadow_weight`. No new `BoundaryIn` field. Row 0 reads `input.weight_north[c]`; row `r > 0` reads `snap[r-1][c].shadow_weight`.
+- Shadow shift is safe on any tick because compute never reads `shadow_weight`. It uses the same reversed-row feed as active loading: at shift tick `t` (`0..16`) present logical row `DIM-1-t`, so after 16 ticks core `(r,c)` holds `w[r][c]`.
+
+### 10.2 Helpers and reset semantics
+
+- `load_shadow_tile(&[[i8; DIM]; DIM])`: 16 `LoadShadow` ticks, reversed feed.
+- `swap_weights()`: one `SwapWeight` tick.
+- `shadow_grid() -> [[i8; DIM]; DIM]` for inspection; do **not** add shadow to `CoreState`.
+- `reset_datapath()` clears `act_latch`, `psum`, `south_out`, `east_out` but **preserves** `weight` and `shadow_weight`.
+- `load_weight_tile` leaves `shadow_weight` untouched.
+
+### 10.3 Counters (no new fields)
+
+- `load_cycles` = load-side ticks: `LoadWeight`, `LoadShadow`, `SwapWeight`.
+- `compute_cycles` = `Compute` + `ComputeLoadShadow`.
+- `stall_cycles` = `Stall`; `total_cycles` = the sum. Document `load_cycles` as weight-pipeline ticks rather than "number of loads".
+
+### 10.4 `gemm_i8_shadowed`
+
+```rust
+pub fn gemm_i8_shadowed(npu: &mut VirtualNpu, a: &[i8], b: &[i8], c: &mut [i32], m: usize, n: usize, k: usize);
+```
+
+- Same tiling order and semantics as `gemm_i8_streamed`; `R = k_tiles * n_tiles` residencies, indexed `r = 0..R` with `k_tile = r / n_tiles`, `n_tile = r % n_tiles`.
+- First residency: explicit `load_weight_tile` (16 ticks). Each residency then runs one `M + 31` compute stream.
+- If a next residency exists, preload its weight tile into shadow during the **first 16 compute ticks** (`ComputeLoadShadow`, logical row `DIM-1-t`); feed the next tile directly from `b` with out-of-range reads as zero. Remaining ticks use plain `Compute`.
+- **Swap boundary:** all `M + 31` compute ticks (and therefore every south capture) must complete first. Then assert the psum grid is zero. If another residency follows, call `reset_datapath()` and finally `swap_weights()` (one tick); on the final residency, skip the reset so the output pins remain visible, matching `gemm_i8_streamed`. Never swap before `C[M-1][15]` has been captured, and never reuse sticky `act_latch` with new weights.
+- `useful_macs` is recorded once per residency as `M * valid_n * valid_k`; shadow ticks record nothing.
+- `R = 1` performs no preload/swap and is exactly cycle-identical to `gemm_i8_streamed`.
+- Partial `M`, `N > 16`, `K > 16`, and out-of-range shadow rows zero-fill; behavior must be bit-exact against the naive reference.
+
+Cycle accounting for `R` residencies: `compute = R * (M + 31)`, `load = 16 + (R - 1)`, `total = 16 + R*(M + 31) + (R - 1)`.
+
+| Case | R | M | Load | Compute | Total | Useful | U-total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16³ | 1 | 16 | 16 | 47 | 63 | 4,096 | 25.40% |
+| 32³ | 4 | 32 | 19 | 252 | 271 | 32,768 | 47.23% |
+| 128³ | 64 | 128 | 79 | 10,176 | 10,255 | 2,097,152 | 79.88% |
+
+The gain over v2a is `16(R-1)` hidden load ticks minus `R-1` charged swaps = `15(R-1)` cycles (45 for 32³, 945 for 128³). U-compute is unchanged; only U-total improves.
+
+### 10.5 Verification
+
+- `tests/shadow.rs`: 8-byte `MacCore`; reversed 16-tick shadow settle; `ComputeLoadShadow` equals `Compute` on `act/psum/weight` while updating only shadow; `reset_datapath` preserves weights and shadow; `load_weight_tile` preserves shadow; swap-before-drain is demonstrably wrong; swap-instead-of-final-tick loses `C[M-1][15]`; `R = 1` parity with `gemm_i8_streamed`; bit-exactness for 32³/128³, non-multiple `M`, `N > 16`, `K > 16`, extremes; counter tuples above; repeated runs identical; useful MACs never double-counted.
+- `benches/shadow.rs` (harness=false): tiled vs streamed vs shadowed for 32³ and 128³, showing load/compute/swap/total cycles, virtual time, utilization, simulator time, and cycle savings. Uses the same validation-before-timing discipline.
+- README and `concept.md` status updated to v2b implemented, v2c proposed.

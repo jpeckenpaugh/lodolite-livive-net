@@ -31,13 +31,17 @@ cargo bench --bench workloads
 
 # Run the v2a M-streaming U(T) and tiled-vs-streamed tables
 cargo bench --bench streaming
+
+# Run the v2b tiled-vs-streamed-vs-shadowed comparison
+cargo bench --bench shadow
 ```
 
 Benchmark targets are declared with `harness = false`. The workload table
 covers a small dense GEMM, a 3×3 valid convolution, and a larger GEMM; the
-streaming table is described below. Both validate every simulator result
-against a naive scalar `i32` reference once before timing, warm up, and report
-the median of five runs.
+streaming and shadow tables are described below. All three harnesses
+(`workloads`, `streaming`, `shadow`) validate every simulator result against a
+naive scalar `i32` reference once before timing, warm up, and report the median
+of five runs.
 
 ## Public constants
 
@@ -58,8 +62,8 @@ These are defined once in `src/lib.rs` and re-used everywhere else.
 ## Architecture
 
 The simulated NPU is a 16 × 16 grid of identical 8-byte `MacCore` finite-state
-machines. Each core holds an INT8 activation latch, a stationary INT8 weight,
-and an `i32` partial-sum accumulator.
+machines. Each core holds an INT8 activation latch, a stationary INT8 weight, a
+shadow INT8 weight, and an `i32` partial-sum accumulator.
 
 - **Array row = reduction index `k`; column = output channel `n`.** Core
   `(k, n)` parks weight `B[k][n]` and the array computes
@@ -144,6 +148,58 @@ naive `i32` reference and asserts the exact cycle tuples before printing.
 Cycle-derived utilization and virtual µs are exact; simulator wall-clock time is
 noisy and is reported as a median of at least five runs after warmup. Treat the
 sim/virtual ratio as a host-speed observation, not a hardware property.
+
+### v2b — Shadow weights (additive)
+
+v2b adds `gemm_i8_shadowed` alongside the v1 and v2a APIs. The existing
+`gemm_i8`, `conv3x3`, `gemm_i8_streamed`, and `conv3x3_streamed`
+implementations and their exact-cycle behavior are **untouched**; callers opt
+into shadow preloading explicitly.
+
+Each `MacCore` still occupies **8 bytes** and now carries a `shadow_weight: i8`
+in previously unused padding. New control signals are `LoadShadow`,
+`ComputeLoadShadow`, and `SwapWeight`; `ComputeLoadShadow` is a full compute
+tick that additionally shifts in the next weight tile. The north weight bus is
+reused for both active and shadow loads: row 0 reads `BoundaryIn::weight_north`
+and rows below read the north neighbor's `weight` or `shadow_weight`. No new
+`BoundaryIn` field is needed.
+
+`gemm_i8_shadowed` keeps the v2a tiling order and bit-exact semantics, with
+`R = ceil(K/16) * ceil(N/16)` weight residencies. The first residency performs
+an explicit 16-tick `load_weight_tile`; every residency then streams `M + 31`
+compute ticks. For each non-final residency the first 16 ticks preload the next
+tile into the shadow registers while computing. A swap is allowed only **after**
+all `M + 31` compute ticks (so `C[M-1][15]` and every other south capture is
+complete), after the stream has drained (debug-asserted via a zero `psum`
+grid), with a `reset_datapath()` before the one `swap_weights()` tick that
+promotes the preloaded tile. Shadow ticks record no useful MACs; each
+residency records `M * valid_n * valid_k`, so totals match v1/v2a exactly.
+
+**Cycle law for `R` residencies.** `load = 16 + (R - 1)`,
+`compute = R * (M + 31)`, and `total = 16 + R * (M + 31) + (R - 1)`. For `R = 1`
+this is cycle-identical to `gemm_i8_streamed`.
+
+Checkpoints (N = 16, K = 16):
+
+| Case | R | M | Load | Compute | Total | Useful MACs | U-total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16³ | 1 | 16 | 16 | 47 | 63 | 4,096 | 25.40% |
+| 32³ | 4 | 32 | 19 | 252 | 271 | 32,768 | 47.23% |
+| 128³ | 64 | 128 | 79 | 10,176 | 10,255 | 2,097,152 | 79.88% |
+
+Compute-only utilization is unchanged from v2a: shadow loading shifts weight
+cost into ticks that already compute, so the useful MACs and compute-cycle
+count stay the same. Only U-total improves. The savings over v2a are
+`16(R - 1)` hidden load ticks minus the `R - 1` swap ticks that are charged as
+load-class cycles, i.e. `15(R - 1)` cycles: 45 for 32³ and 945 for 128³. Each
+swap itself still costs one load-class cycle; shadow loading is "free" only in
+the sense that it shares compute ticks rather than adding new ones.
+
+`cargo bench --bench shadow` reports the tiled, streamed, and shadowed cycle
+counts, virtual µs, utilization, median simulator µs, and the total-cycle delta
+versus tiled for 32³ and 128³. Like the other harnesses it validates all three
+outputs against a naive scalar `i32` reference and asserts the exact counter
+tuples before printing.
 
 ## Deviations from `concept.md`
 

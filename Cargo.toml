@@ -21,3 +21,7 @@ harness = false
 [[bench]]
 name = "streaming"
 harness = false
+
+[[bench]]
+name = "shadow"
+harness = false
