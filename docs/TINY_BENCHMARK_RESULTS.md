@@ -38,10 +38,12 @@ cargo run --release -- \
 | Q9 cycle tuples (batch 1 / 22 / 128) | 824 / 1,328 / 3,872, all exact |
 
 Per-row activation quantization was sufficient for every scenario in this run.
-The accelerator-vs-CPU logits show a max abs difference of about 1.73 when
-tokens agree; relative error is dominated by near-zero logits. This is the
-expected activation-quantization error, not an array arithmetic error: the
-array's int8×int8→int32 accumulation is exact, and the row scales factor out.
+The accelerator-vs-CPU logits show a max abs difference of about 1.73 and a
+relative L2 error of about 6.85e-2 when tokens agree. The per-element max
+relative error (~1.46e3) is a diagnostic only: it is dominated by near-zero
+logits and is not a useful headline. This is the expected activation-
+quantization error, not an array arithmetic error: the array's int8×int8→int32
+accumulation is exact, and the row scales factor out.
 
 ## Table A — accelerator-only, exact virtual cycles
 
@@ -80,13 +82,15 @@ correctness pass; batch 1/22 use five measured runs, batch 128 one labelled run.
 
 | Config | Runs | Total ms | TTFT ms | Decode ms | tok/s | Tokens | Match | Accuracy |
 |---|---:|---:|---:|---:|---:|---:|---|---|
-| batch 1 | 5 | 640.9 | 53.4 | 607.1 | 51.1 | 31 | 1/1 | 1/1 |
-| batch 22 | 5 | 1,377.9 | 698.8 | 725.7 | 399.6 | 290 | 22/22 | 22/22 |
-| batch 128 | 1 | 5,460.5 | 3,951.9 | 1,594.5 | 1,058.7 | 1,688 | 128/128 | 22/22 |
+| batch 1 | 5 | 625–701 | 52–58 | 580–663 | 47–53 | 31 | 1/1 | 1/1 |
+| batch 22 | 5 | 1,198–1,573 | 608–783 | 615–811 | 357–772 | 290 | 22/22 | 22/22 |
+| batch 128 | 1 | 5,461–18,219 | 3,952–13,481 | 1,595–5,001 | 337–1,059 | 1,688 | 128/128 | 22/22 |
 
 Host wall-clock varies substantially between runs (the same host produced
-batch-128 totals from ~5.5 s to ~18 s in this session). Treat these as
-illustrative of simulator cost, not as stable performance claims.
+batch-22 medians from ~400 to ~770 tok/s and batch-128 totals from ~5.5 s to
+~18 s in this session). Treat these as illustrative of simulator cost, not as
+stable performance claims. The deterministic virtual cycles are the
+architectural metric.
 
 The virtual accelerator numbers are 2–3 orders of magnitude smaller than the
 host numbers. The gap is the cost of simulating every clock edge on the host,
@@ -100,9 +104,9 @@ quantization/dequantization; attention includes KV quantization.
 
 | Config | Linear | Attention | Norm/softmax | Other | Amdahl bound |
 |---|---:|---:|---:|---:|---:|
-| batch 1 | 92.47% | 5.00% | 2.40% | 0.13% | 13.27× |
-| batch 22 | 93.68% | 3.99% | 2.24% | 0.09% | 15.82× |
-| batch 128 | 93.77% | 3.92% | 2.23% | 0.08% | 16.04× |
+| batch 1 | 92.1–92.5% | 5.0–5.2% | 2.4–2.6% | 0.1–0.2% | 12.7–13.3× |
+| batch 22 | 93.5–93.9% | 3.8–4.2% | 2.2–2.3% | 0.1% | 15.3–16.5× |
+| batch 128 | 93.7–93.8% | 3.9–4.0% | 2.2% | 0.1% | 15.9–16.0× |
 
 The bound is the maximum end-to-end host speed-up if all linear host time became
 free. It is a host-wall bound, not a virtual-cycle bound. On this workload the

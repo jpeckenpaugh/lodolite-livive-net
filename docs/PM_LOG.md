@@ -70,5 +70,13 @@ This log is durable; do not rewrite history, append entries.
 - CPU tail profile: linear ~93%, attention ~4–5%, norm/softmax ~2–3%, Amdahl
   bound ~12.7–15.9×. Attention is not the first bottleneck on this workload.
 - Published `docs/TINY_BENCHMARK_RESULTS.md` and a root README section.
+- Accepted live M2.1 output (`--batch 22`): 22/22 token match and accuracy, all
+  1,328 cycle tuples exact, prefill-only Table A has no logits row.
+- Reporting follow-up `1d43735`: added `rel_l2` (6.85e-2) and demoted
+  per-element `max_rel` (1.46e3) to a near-zero-sensitive diagnostic. No
+  numerical path changed.
+- Host wall-clock variance is large (batch-22 medians ~400–770 tok/s); results
+  doc now reports ranges and reaffirms virtual cycles as the architecture
+  metric.
 - Next decision is product-level: mesh/throughput, expanded evaluation, or
   stop after live testing. No blocker.
