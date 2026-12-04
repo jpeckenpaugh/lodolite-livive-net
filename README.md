@@ -46,6 +46,29 @@ streaming, shadow, and mesh tables are described below. All four harnesses
 against a naive scalar `i32` reference once before timing, warm up, and report
 the median of five runs.
 
+### Make targets
+
+For convenience, the repository root has a `Makefile`:
+
+```sh
+make help          # list targets
+make test          # debug tests
+make test-release  # optimized tests
+make lint          # fmt --check + clippy -D warnings
+make bench         # all four core benchmark harnesses
+make tiny          # Tiny 2.1 France, batch 1
+make tiny-22       # Tiny 2.1, all 22 scenarios, lockstep batch
+make tiny-128      # Tiny 2.1, 128 slots, lockstep batch
+make tiny-eval     # MIT one-off fact evaluation
+make web           # rebuild the browser WASM
+make web-check     # verify committed WASM is byte-identical
+make serve         # serve the repo at http://localhost:8000/
+make check         # test + lint + web-check
+```
+
+Tiny targets default to the sibling checkouts under `../tiny-rs-livive-net`.
+Override with `TINY_BIN=...`, `SCENARIOS=...`, or `FACTS=...`.
+
 ## Public constants
 
 These are defined once in `src/lib.rs` and re-used everywhere else.
