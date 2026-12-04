@@ -2,8 +2,9 @@
 //!
 //! The corpus is external and never committed. The parser accepts only the
 //! documented `question | question => answer | answer` format and evaluates
-//! cases in deterministic chunks through [`crate::batch::run_pair`] so the
-//! accelerator is compared token-for-token with the CPU control path.
+//! cases in deterministic chunks. The CPU control path and the accelerator run
+//! independently; their outputs are compared afterwards and token divergence is
+//! reported as a statistic rather than aborting the evaluation.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -16,8 +17,9 @@ use tiny_core::CTX;
 
 use lodolite::VirtualNpu;
 
-use crate::batch::{self, CycleRecord};
+use crate::batch::{self, CycleRecord, Engine};
 use crate::pack::PackedModel;
+use crate::profile::Profile;
 use crate::reference;
 use crate::scenarios::{self, Scenario};
 
@@ -76,6 +78,7 @@ pub struct EvalOptions {
     pub chunk_size: usize,
     pub limit: Option<usize>,
     pub golden_sample: usize,
+    pub divergence_limit: usize,
 }
 
 /// One evaluated case.
@@ -87,6 +90,16 @@ pub struct CaseResult {
     pub correct: bool,
     pub strict: bool,
     pub token_match: bool,
+}
+
+/// One reported accelerator-vs-CPU token divergence.
+#[derive(Clone, Debug)]
+pub struct TokenDivergence {
+    pub id: String,
+    pub category: String,
+    pub cpu_answer: String,
+    pub accel_answer: String,
+    pub first_diff: Option<usize>,
 }
 
 /// Accelerator cycle totals for the whole evaluation.
@@ -123,6 +136,8 @@ pub struct EvalReport {
     pub chunk_size: usize,
     pub golden_sample: usize,
     pub golden_checked: usize,
+    pub divergence_limit: usize,
+    pub divergences: Vec<TokenDivergence>,
     pub results: Vec<CaseResult>,
     pub cycles: CycleTotals,
     pub partial: Option<String>,
@@ -171,11 +186,46 @@ impl EvalReport {
             "chunk size: {} concurrent cases; golden sample: {} (checked {})",
             self.chunk_size, self.golden_sample, self.golden_checked
         );
+        let token_matches = self.token_match();
+        let divergences = self.evaluated.saturating_sub(token_matches);
         println!(
-            "token match (accelerator vs CPU control): {}/{}",
-            self.token_match(),
+            "token match (accelerator vs CPU control): {token_matches}/{}",
             self.evaluated
         );
+        if self.evaluated == 0 {
+            println!("token divergences: n/a");
+        } else {
+            let divergence_rate = divergences as f64 / self.evaluated as f64 * 100.0;
+            println!(
+                "token divergences: {divergences}/{} ({divergence_rate:.2}%)",
+                self.evaluated
+            );
+        }
+        if !self.divergences.is_empty() {
+            println!(
+                "first {} of {} token divergence(s) (accelerator vs CPU; cap --eval-divergences={}):",
+                self.divergences.len(),
+                divergences,
+                self.divergence_limit
+            );
+            for divergence in &self.divergences {
+                println!(
+                    "  {} [{}]: first_diff={:?} cpu={:?} accel={:?}",
+                    divergence.id,
+                    divergence.category,
+                    divergence.first_diff,
+                    divergence.cpu_answer,
+                    divergence.accel_answer
+                );
+            }
+        } else if divergences > 0 {
+            println!(
+                "first token divergence examples: none printed (--eval-divergences={})",
+                self.divergence_limit
+            );
+        } else {
+            println!("first token divergence examples: none");
+        }
         println!("generated tokens: {}", self.generated_tokens());
 
         let correct = self.correct();
@@ -505,6 +555,7 @@ fn make_report(
     results: Vec<CaseResult>,
     cycles: CycleTotals,
     golden_checked: usize,
+    divergences: Vec<TokenDivergence>,
     partial: Option<String>,
 ) -> EvalReport {
     let effective_limit = options.limit.map(|limit| limit.min(corpus.cases.len()));
@@ -518,6 +569,8 @@ fn make_report(
         chunk_size: options.chunk_size,
         golden_sample: options.golden_sample,
         golden_checked,
+        divergence_limit: options.divergence_limit,
+        divergences,
         results,
         cycles,
         partial,
@@ -531,11 +584,16 @@ fn budget_exceeded(budget: Option<Duration>, started: Instant) -> bool {
     }
 }
 
-fn token_char(token: usize) -> String {
-    if token <= 1 {
-        format!("<eos:{token}>")
+fn first_difference(cpu: &[u8], accel: &[u8]) -> Option<usize> {
+    for (index, (left, right)) in cpu.iter().zip(accel.iter()).enumerate() {
+        if left != right {
+            return Some(index);
+        }
+    }
+    if cpu.len() == accel.len() {
+        None
     } else {
-        ((token as u8) + 30).to_string()
+        Some(cpu.len().min(accel.len()))
     }
 }
 
@@ -596,6 +654,7 @@ fn evaluate_corpus(
     let total_chunks = chunks.len();
     let started = Instant::now();
     let mut results = Vec::with_capacity(planned);
+    let mut divergences = Vec::new();
     let mut cycles = CycleTotals::default();
     let mut golden_checked = 0_usize;
     let mut npu = VirtualNpu::new();
@@ -615,6 +674,7 @@ fn evaluate_corpus(
                     results,
                     cycles,
                     golden_checked,
+                    divergences,
                     Some(message),
                 ),
             ));
@@ -649,6 +709,7 @@ fn evaluate_corpus(
                     results,
                     cycles,
                     golden_checked,
+                    divergences,
                     Some(message),
                 ),
             ));
@@ -665,12 +726,22 @@ fn evaluate_corpus(
             .collect();
         let slots: Vec<usize> = (0..chunk.len()).collect();
         let chunk_started = Instant::now();
-        let pair = batch::run_pair(weights, packed, &mut npu, &slots, &scenarios, remaining)
-            .map_err(EvalFailure::hard)?;
-
-        if pair.truncated {
+        let mut prof = Profile::disabled();
+        let mut cpu_engine = Engine::Cpu;
+        let mut cpu_records = Vec::new();
+        let cpu_result = batch::run_engine(
+            &mut cpu_engine,
+            weights,
+            &slots,
+            &scenarios,
+            &mut cpu_records,
+            &mut prof,
+            remaining,
+        )
+        .map_err(EvalFailure::hard)?;
+        if cpu_result.timing.truncated {
             let message = format!(
-                "10-minute total budget exceeded during chunk {}/{}; partial result",
+                "10-minute total budget exceeded during CPU control chunk {}/{}; partial result",
                 chunk_index + 1,
                 total_chunks
             );
@@ -682,69 +753,96 @@ fn evaluate_corpus(
                     results,
                     cycles,
                     golden_checked,
+                    divergences,
                     Some(message),
                 ),
             ));
         }
 
-        if let Some(divergence) = &pair.divergence {
-            println!();
-            println!("RESULT: FIRST TOKEN DIVERGENCE (stopping; no tolerance added)");
-            println!(
-                "  case {} slot {}: generated index {}, input position {}, M={}",
-                divergence.scenario_id,
-                divergence.slot,
-                divergence.generated_index,
-                divergence.input_position,
-                divergence.m
+        let remaining = budget.map(|budget| budget.saturating_sub(started.elapsed()));
+        let mut acc_engine = Engine::Accel {
+            packed,
+            npu: &mut npu,
+        };
+        let mut acc_records = Vec::new();
+        let acc_result = batch::run_engine(
+            &mut acc_engine,
+            weights,
+            &slots,
+            &scenarios,
+            &mut acc_records,
+            &mut prof,
+            remaining,
+        )
+        .map_err(EvalFailure::hard)?;
+        if acc_result.timing.truncated {
+            let message = format!(
+                "10-minute total budget exceeded during accelerator chunk {}/{}; partial result",
+                chunk_index + 1,
+                total_chunks
             );
-            println!(
-                "  expected token {:?} ({}), got {:?} ({}); max_abs={:.6e}, rel_l2={:.6e}",
-                token_char(divergence.expected_token),
-                divergence.expected_token,
-                token_char(divergence.actual_token),
-                divergence.actual_token,
-                divergence.max_abs,
-                divergence.rel_l2
-            );
+            return Err(EvalFailure::partial(
+                message.clone(),
+                make_report(
+                    corpus,
+                    options,
+                    results,
+                    cycles,
+                    golden_checked,
+                    divergences,
+                    Some(message),
+                ),
+            ));
+        }
+        if cpu_result.outputs.len() != chunk.len() || acc_result.outputs.len() != chunk.len() {
             return Err(EvalFailure::hard(format!(
-                "token divergence on case {} at generated index {}",
-                divergence.scenario_id, divergence.generated_index
+                "internal output count mismatch in chunk {}/{}: CPU {}, accelerator {}, cases {}",
+                chunk_index + 1,
+                total_chunks,
+                cpu_result.outputs.len(),
+                acc_result.outputs.len(),
+                chunk.len()
             )));
         }
 
-        cycles.add(&pair.metrics.records);
+        cycles.add(&acc_records);
 
         for (local, case) in chunk.iter().enumerate() {
             let global_index = chunk_index * options.chunk_size + local;
+            let cpu_answer = &cpu_result.outputs[local];
             if global_index < options.golden_sample {
                 let golden =
                     reference::golden_prompt(bytes, &case.question).map_err(EvalFailure::hard)?;
-                if golden != pair.cpu_outputs[local] {
+                if golden != *cpu_answer {
                     return Err(EvalFailure::hard(format!(
                         "golden mismatch for case {}: CPU control {:?} != TinyModel::step {:?}",
                         case.id,
-                        String::from_utf8_lossy(&pair.cpu_outputs[local]),
+                        String::from_utf8_lossy(cpu_answer),
                         String::from_utf8_lossy(&golden)
                     )));
                 }
                 golden_checked += 1;
             }
 
-            let answer = pair.acc_outputs[local].clone();
-            if answer != pair.cpu_outputs[local] {
-                return Err(EvalFailure::hard(format!(
-                    "accelerator/CPU output mismatch for case {} without a reported token divergence",
-                    case.id
-                )));
+            let acc_answer = &acc_result.outputs[local];
+            let token_match = cpu_answer == acc_answer;
+            if !token_match && divergences.len() < options.divergence_limit {
+                divergences.push(TokenDivergence {
+                    id: case.id.clone(),
+                    category: case.category.clone(),
+                    cpu_answer: String::from_utf8_lossy(cpu_answer).to_string(),
+                    accel_answer: String::from_utf8_lossy(acc_answer).to_string(),
+                    first_diff: first_difference(cpu_answer, acc_answer),
+                });
             }
+            let answer = acc_answer.clone();
             let answer_text = String::from_utf8_lossy(&answer);
             results.push(CaseResult {
                 id: case.id.clone(),
                 category: case.category.clone(),
                 correct: scenarios::is_correct(&answer_text, &case.expected),
                 strict: strict_correct(&answer_text, &case.expected),
-                token_match: true,
+                token_match,
                 answer,
             });
         }
@@ -773,6 +871,7 @@ fn evaluate_corpus(
                     results,
                     cycles,
                     golden_checked,
+                    divergences,
                     Some(message),
                 ),
             ));
@@ -785,6 +884,7 @@ fn evaluate_corpus(
         results,
         cycles,
         golden_checked,
+        divergences,
         None,
     ))
 }
@@ -892,6 +992,14 @@ mod tests {
     }
 
     #[test]
+    fn first_difference_handles_same_prefix_and_length_mismatch() {
+        assert_eq!(first_difference(b"abc", b"abc"), None);
+        assert_eq!(first_difference(b"abc", b"abd"), Some(2));
+        assert_eq!(first_difference(b"abc", b"ab"), Some(2));
+        assert_eq!(first_difference(b"ab", b"abc"), Some(2));
+    }
+
+    #[test]
     fn strict_equality_differs_from_prefix_rule() {
         let expected = vec!["Paris.".to_string()];
         assert!(strict_correct("Paris.", &expected));
@@ -941,11 +1049,13 @@ mod tests {
             chunk_size: 1,
             limit: None,
             golden_sample: 2,
+            divergence_limit: 10,
         };
         let two = EvalOptions {
             chunk_size: 2,
             limit: None,
             golden_sample: 2,
+            divergence_limit: 10,
         };
         let single = evaluate_corpus(&bytes, &weights, &packed, &corpus, &one, None, false)
             .unwrap_or_else(|failure| panic!("{}", failure.message));

@@ -36,6 +36,7 @@ struct Args {
     eval_chunk: usize,
     eval_limit: Option<usize>,
     eval_golden_sample: usize,
+    eval_divergences: usize,
 }
 
 fn run() -> Result<(), String> {
@@ -459,14 +460,16 @@ fn run_eval_mode(args: &Args, started: Instant) -> Result<(), String> {
         chunk_size: args.eval_chunk,
         limit: args.eval_limit,
         golden_sample: args.eval_golden_sample,
+        divergence_limit: args.eval_divergences,
     };
     println!();
     println!("== M3 expanded eval progress ==");
     println!(
-        "budget: {} s total; chunk size: {} concurrent cases; golden sample: {}",
+        "budget: {} s total; chunk size: {} concurrent cases; golden sample: {}; divergence examples: {}",
         eval::EVAL_BUDGET_SECS,
         args.eval_chunk,
-        args.eval_golden_sample
+        args.eval_golden_sample,
+        args.eval_divergences
     );
     eval::run_eval(&bytes, &weights, &packed, &corpus, options)?;
 
@@ -488,6 +491,7 @@ fn parse_args(args: Vec<String>) -> Result<Args, String> {
     let mut eval_chunk = 32_usize;
     let mut eval_limit = None;
     let mut eval_golden_sample = 22_usize;
+    let mut eval_divergences = 10_usize;
     let mut eval_option_given = false;
     let mut i = 0;
     while i < args.len() {
@@ -577,6 +581,16 @@ fn parse_args(args: Vec<String>) -> Result<Args, String> {
                 eval_option_given = true;
                 i += 2;
             }
+            "--eval-divergences" => {
+                let value = args.get(i + 1).ok_or_else(|| {
+                    "--eval-divergences requires a non-negative integer".to_string()
+                })?;
+                eval_divergences = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --eval-divergences value {value:?}"))?;
+                eval_option_given = true;
+                i += 2;
+            }
             other => return Err(format!("unknown argument {other:?}; try --help")),
         }
     }
@@ -609,6 +623,7 @@ fn parse_args(args: Vec<String>) -> Result<Args, String> {
         eval_chunk,
         eval_limit,
         eval_golden_sample,
+        eval_divergences,
     })
 }
 
@@ -724,6 +739,7 @@ fn print_help() {
          --eval-chunk sets concurrent cases per chunk (default 32).\n\
          --eval-limit evaluates only the first N cases for a smoke run.\n\
          --eval-golden-sample checks the first N cases against TinyModel::step (default 22; 0 disables).\n\
+         --eval-divergences caps printed accelerator-vs-CPU token divergence examples (default 10).\n\
          Eval mode is mutually exclusive with --scenarios and --batch. The total wall-clock budget is 10 minutes; an overrun prints a labelled partial result and exits non-zero.\n\
          Eval reports training-set accuracy, not held-out generalisation. The model and corpus are never committed."
     );
