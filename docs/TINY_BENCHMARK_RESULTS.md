@@ -151,3 +151,69 @@ cargo run --release -- \
 Expected: 22/22 token match, 22/22 accuracy, exact cycle assertions, and two
 separate report tables. Set `--batch 128` for the larger throughput case (single
 labelled host run).
+
+## M3 expanded evaluation (MIT one-off facts)
+
+Corpus: 15 MIT-licensed `.txt` files under
+`/Users/jarad/git/tiny-rs-livive-net/training/facts`, parsed at runtime and not
+committed. `.tsv` files derived from ODbL/CC BY-SA data were ignored.
+
+| Metric | Result |
+|---|---:|
+| Files / facts / cases | 15 / 626 / 1,394 |
+| Evaluated | 1,394 |
+| Golden CPU sample | 22/22 |
+| Accelerator accuracy (`is_correct`) | **1,284/1,394 (92.11%)** |
+| Strict normalized exact | 1,281/1,394 (91.89%) |
+| Accelerator-vs-CPU token match | **1,275/1,394 (91.46%)** |
+| Token divergences | 119 (8.54%) |
+| Generated tokens | 20,894 |
+| Accelerator cycles | load 5,358,510; compute 215,626,740; total 220,985,250 |
+| Virtual time | 441,970.5 µs |
+| Useful MACs | 21,667,161,600 |
+| U-compute / U-total | 39.25% / 38.30% |
+| Wall clock | ~56 s |
+
+This is **training-set accuracy, not held-out generalisation**: the model was
+trained on these facts. Most token divergences are paraphrase differences that
+the answer scorer still accepts.
+
+Strongest categories: `sport` 40/40, `world` 63/63, `more` 206/208,
+`history` 92/93, `time` 66/67. Weakest: `talk` 62/83, `dos` 66/83,
+`maths` 84/98, `tech` 103/121, `body` 77/86.
+
+Two divergences were cases where the CPU answer was correct and the accelerator
+answer was not:
+
+```text
+dos.txt:7:q1
+  cpu:   "A program that gives DOS windows and a mouse."
+  accel: "Microsoft makes it."
+
+more.txt:47:q2
+  cpu:   "Sea raiders from Scandinavia."
+  accel: "Sailors and warriors from Scandinavia."
+```
+
+These are activation-quantization / model-quality effects on paraphrases, not
+an evaluation-harness or array-arithmetic bug. The full run completed within the
+10-minute budget.
+
+## Browser demo
+
+The page at <https://lodolite.livive.net/> is a static raw-WASM demo:
+
+- WASM: 37,859 bytes, SHA-256
+  `af9b5479f11fbc30de70a37bac88cc4ce4a7a810a8407f28ae5c7f563bdfaaa5`.
+- Built from `web/wasm` with `wasm-opt -Oz`; `web/build.sh --check` is
+  byte-identical on the pinned toolchain.
+- Local browser run: page ready ~154 ms; France answer
+  `"The capital of France is Paris."`; **2,859,006 cycles**, **5,718.012 µs**,
+  **21,909,312 useful MACs**, U-compute **3.11%**, U-total **2.99%**.
+- Host measurement (simulator included): ~1.34–1.36 s total, ~0.67 s TTFT,
+  ~45 tok/s. Labeled as host wall-clock, not virtual time.
+- Microbench rows: shadowed 16³ `16/47/63/4,096`, 32³ `19/252/271/32,768`,
+  128³ `79/10,176/10,255/2,097,152`; tiled conv 64×64
+  `16/11,327/11,343/34,596`. All `PASS`.
+- Model/scenarios are fetched from `tiny.livive.net` with CORS; model file
+  input fallback is implemented. No model or scenario data is committed.

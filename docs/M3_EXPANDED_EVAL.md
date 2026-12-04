@@ -134,3 +134,17 @@ PM ruling:
 - The existing M2 scenario/batch modes keep their strict token-identity gate.
 - No numerical tolerance is added inside a forward pass; only the evaluation
   reporting policy changes.
+
+## 8. Result (2026-12-04)
+
+Full MIT corpus run (15 files, 626 facts, 1,394 cases) completed in ~56 s:
+
+- golden sample: 22/22;
+- accuracy: 1,284/1,394 (92.11%);
+- strict normalized exact: 1,281/1,394 (91.89%);
+- accelerator-vs-CPU token match: 1,275/1,394 (91.46%);
+- 119 divergences, mostly accepted paraphrases; two cases where the accelerator
+  answer was wrong and the CPU answer was right.
+
+Label this **training-set accuracy**, not generalisation. See
+`docs/TINY_BENCHMARK_RESULTS.md` for details.

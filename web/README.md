@@ -102,4 +102,4 @@ Optional comparisons: tiled GEMM 32³ `64/376/440/32,768`, streamed GEMM 32³
 
 `TINY.BIN` and `scenarios.json` are fetched from upstream and are never
 committed. The Tiny 2.1 model data carries its own ODbL / CC BY-SA terms; see
-<https://github.com/jarad/tiny-rs-livive-net>. lodolite code is MIT.
+<https://github.com/jpeckenpaugh/tiny-rs-livive-net>. lodolite code is MIT.

@@ -118,3 +118,16 @@ This log is durable; do not rewrite history, append entries.
   CPU-vs-golden sample remains a hard gate; M2 batch mode stays strict.
 - Next: adjust eval orchestration, rerun full corpus, record accuracy/token
   match.
+
+## 2026-12-04 — M3 results and web demo
+
+- M3a full MIT corpus run: 15 files, 626 facts, 1,394 cases, ~56 s.
+  Accuracy 1,284/1,394 (92.11%), strict 1,281/1,394, token match 1,275/1,394.
+  119 divergences; most are accepted paraphrases, two are genuine accelerator
+  misses (`dos.txt:7:q1`, `more.txt:47:q2`). Label: training-set accuracy.
+- M3b browser demo implemented (`d29c237`): raw WASM 37,859 B, France exact,
+  microbench rows pass, local Chrome console clean, model fallback works.
+- Fixed stale `github.com/jarad` links to the real
+  `github.com/jpeckenpaugh` repository in `index.html`, `Cargo.toml`, and
+  `web/README.md`.
+- Next: commit results/docs, push main, verify https://lodolite.livive.net/.

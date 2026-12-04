@@ -168,3 +168,18 @@ parsing; show errors, never trap.
 
 M3b owns `index.html`, `web/`, `.nojekyll`, and root `.gitignore` changes. It
 must not edit `benchmarks/tiny/`, `src/`, `tests/`, or `docs/`.
+
+## 6. Result (2026-12-04)
+
+Local browser verification passed:
+
+- WASM 37,859 bytes, SHA-256
+  `af9b5479f11fbc30de70a37bac88cc4ce4a7a810a8407f28ae5c7f563bdfaaa5`;
+  `web/build.sh --check` byte-identical.
+- France output exactly `"The capital of France is Paris."` with the expected
+  M1 totals (2,859,006 cycles / 5,718.012 µs / 21,909,312 MACs / 3.11% / 2.99%).
+- 22 scenarios loaded; streaming output works; microbench rows all `PASS`.
+- Console clean; model-fetch fallback tested with a local file.
+- Browser host measurement: ~1.34–1.36 s total, ~0.67 s TTFT, ~45 tok/s;
+  labeled as host wall-clock only.
+- Live deployment: pending final push/verification.
