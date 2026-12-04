@@ -63,7 +63,8 @@ This log is durable; do not rewrite history, append entries.
   the four existing benches pass.
 - M2 accelerator-only: batch 1 prefill 86,307 cycles / decode 1,475,616;
   batch 22 prefill 1,757,382 / decode 1,863,696; batch 128 prefill 10,224,012 /
-  decode 3,948,240.
+  decode 3,948,240. Follow-up `68644e3` removed dead prefill logits:
+  prefill is now 83,688 / 1,704,048 / 9,913,728 for batch 1/22/128.
 - Per-row activation quantization is sufficient for all 22 scenarios; no
   fallback needed.
 - CPU tail profile: linear ~93%, attention ~4–5%, norm/softmax ~2–3%, Amdahl

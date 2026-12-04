@@ -35,7 +35,7 @@ cargo run --release -- \
 | Batched decode CPU vs token-by-token CPU | 22/22 and 128/128 |
 | Accelerator vs CPU token identity | 22/22 and 128/128 |
 | Answer accuracy on the 22 distinct scenarios | 22/22 |
-| Q9 cycle tuples (batch 1 / 22 / 128) | 825 / 1,350 / 4,000, all exact |
+| Q9 cycle tuples (batch 1 / 22 / 128) | 824 / 1,328 / 3,872, all exact |
 
 Per-row activation quantization was sufficient for every scenario in this run.
 The accelerator-vs-CPU logits show a max abs difference of about 1.73 when
@@ -50,11 +50,11 @@ never summed into a "virtual end-to-end" number.
 
 | Config | Phase | Load | Compute | Total | Virtual µs | Useful MACs | U-compute | U-total |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| batch 1 | prefill | 1,761 | 84,546 | 86,307 | 172.614 | 10,601,280 | 48.98% | 47.98% |
+| batch 1 | prefill | 1,704 | 81,984 | 83,688 | 167.376 | 10,321,920 | 49.18% | 48.18% |
 | batch 1 | decode | 56,352 | 1,419,264 | 1,475,616 | 2,951.232 | 11,308,032 | 3.11% | 2.99% |
-| batch 22 | prefill | 38,742 | 1,718,640 | 1,757,382 | 3,514.764 | 197,183,808 | 44.82% | 43.83% |
+| batch 22 | prefill | 37,488 | 1,666,560 | 1,704,048 | 3,408.096 | 191,987,712 | 45.00% | 44.01% |
 | batch 22 | decode | 56,352 | 1,807,344 | 1,863,696 | 3,727.392 | 110,253,312 | 23.83% | 23.11% |
-| batch 128 | prefill | 225,408 | 9,998,604 | 10,224,012 | 20,448.024 | 1,147,058,496 | 44.81% | 43.83% |
+| batch 128 | prefill | 218,112 | 9,695,616 | 9,913,728 | 19,827.456 | 1,116,831,744 | 45.00% | 44.01% |
 | batch 128 | decode | 56,352 | 3,891,888 | 3,948,240 | 7,896.480 | 641,730,816 | 64.41% | 63.49% |
 
 Interpretation:
@@ -70,7 +70,7 @@ Interpretation:
   rows live for most steps. Both are token-identical to sequential decode.
 - The batch-1 prefill/decode comparison isolates the value of batching:
   token-by-token prefill in M1 cost 1,429,503 cycles; batched prefill costs
-  86,307 (16.6× fewer).
+  83,688 (17.1× fewer).
 
 ## Table B — host-measured hybrid (simulator included)
 
@@ -80,12 +80,12 @@ correctness pass; batch 1/22 use five measured runs, batch 128 one labelled run.
 
 | Config | Runs | Total ms | TTFT ms | Decode ms | tok/s | Tokens | Match | Accuracy |
 |---|---:|---:|---:|---:|---:|---:|---|---|
-| batch 1 | 5 | 625.7 | 53.4 | 591.3 | 52.4 | 31 | 1/1 | 1/1 |
-| batch 22 | 5 | 1,319.2 | 662.5 | 683.4 | 424.3 | 290 | 22/22 | 22/22 |
-| batch 128 | 1 | 5,761.4 | 3,952.7 | 1,905.3 | 885.9 | 1,688 | 128/128 | 22/22 |
+| batch 1 | 5 | 640.9 | 53.4 | 607.1 | 51.1 | 31 | 1/1 | 1/1 |
+| batch 22 | 5 | 1,377.9 | 698.8 | 725.7 | 399.6 | 290 | 22/22 | 22/22 |
+| batch 128 | 1 | 5,460.5 | 3,951.9 | 1,594.5 | 1,058.7 | 1,688 | 128/128 | 22/22 |
 
 Host wall-clock varies substantially between runs (the same host produced
-batch-128 totals from ~5.8 s to ~18 s in this session). Treat these as
+batch-128 totals from ~5.5 s to ~18 s in this session). Treat these as
 illustrative of simulator cost, not as stable performance claims.
 
 The virtual accelerator numbers are 2–3 orders of magnitude smaller than the
@@ -100,9 +100,9 @@ quantization/dequantization; attention includes KV quantization.
 
 | Config | Linear | Attention | Norm/softmax | Other | Amdahl bound |
 |---|---:|---:|---:|---:|---:|
-| batch 1 | 92.14% | 5.16% | 2.55% | 0.15% | 12.72× |
-| batch 22 | 93.46% | 4.18% | 2.26% | 0.10% | 15.29× |
-| batch 128 | 93.72% | 3.95% | 2.24% | 0.09% | 15.92× |
+| batch 1 | 92.47% | 5.00% | 2.40% | 0.13% | 13.27× |
+| batch 22 | 93.68% | 3.99% | 2.24% | 0.09% | 15.82× |
+| batch 128 | 93.77% | 3.92% | 2.23% | 0.08% | 16.04× |
 
 The bound is the maximum end-to-end host speed-up if all linear host time became
 free. It is a host-wall bound, not a virtual-cycle bound. On this workload the
