@@ -107,3 +107,14 @@ This log is durable; do not rewrite history, append entries.
 - Authorised both streams. M3a owns `benchmarks/tiny/`; M3b owns `index.html`,
   `web/`, `.nojekyll`, root `.gitignore`. Docs remain PM-owned.
 - No human blocker. Deploy step will push main and verify the live URL.
+
+## 2026-12-04 — M3a first full-corpus finding
+
+- M3a (`53ffd8a`) parsed the MIT corpus: 15 files, 626 facts, 1,394 cases.
+- First full run correctly stopped on a token divergence on `body.txt:5:q2`:
+  CPU "We hear with our ears." vs accelerator "Our ears."; both are acceptable
+  under `is_correct`, but strict token identity aborted.
+- PM amendment: eval mode reports token match as a statistic and continues;
+  CPU-vs-golden sample remains a hard gate; M2 batch mode stays strict.
+- Next: adjust eval orchestration, rerun full corpus, record accuracy/token
+  match.

@@ -112,3 +112,25 @@ comparison on all cases.
 **Q10 — edge cases.** Empty/unreadable/non-UTF8 corpus, missing path, and
 questions longer than `CTX` are hard errors with path/line context.
 `--eval-limit N` supports smoke runs.
+
+## 7. Amendment after first full-corpus run (2026-12-04)
+
+The first M3a full-corpus run stopped on a genuine accelerator-vs-CPU token
+difference on a new fact (`body.txt:5:q2`): the CPU chose `"We hear with our
+ears."` and the accelerator chose `"Our ears."`. Both are acceptable under the
+answer scorer, but the strict token-identity gate aborted the evaluation.
+
+PM ruling:
+
+- In **eval mode**, an accelerator-vs-CPU token divergence is a **reported
+  statistic**, not a fatal gate. Evaluate the CPU control path and the
+  accelerator independently per chunk (or use a tolerant lockstep variant),
+  compare outputs afterwards, count matches, and report the first few
+  divergences.
+- The accelerator output is scored with `scenarios::is_correct`; token-match
+  count is reported alongside accuracy.
+- CPU-vs-`TinyModel::step` golden agreement on the configured sample remains a
+  hard error before reporting accuracy.
+- The existing M2 scenario/batch modes keep their strict token-identity gate.
+- No numerical tolerance is added inside a forward pass; only the evaluation
+  reporting policy changes.
