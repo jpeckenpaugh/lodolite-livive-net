@@ -109,6 +109,23 @@ cargo run --release -- --model /path/to/TINY.BIN \
   --scenarios /path/to/scenarios.json --batch 128
 ```
 
+## Representative results
+
+See `../../docs/TINY_BENCHMARK_RESULTS.md` for the measured tables and
+interpretation. Summary from the local M2 run:
+
+- 22/22 scenarios and 128/128 batch slots matched the CPU/golden tokens; 22/22
+  distinct scenarios were correct.
+- Batch 1: prefill `86,307` cycles (47.98% U-total), decode `1,475,616` cycles
+  (2.99% U-total); host-measured median `52.4 tok/s` including the simulator.
+- Batch 22: prefill `1,757,382` cycles (43.83% U-total), decode `1,863,696`
+  cycles (23.11% U-total); host-measured median `424.3 tok/s`.
+- Batch 128: prefill `10,224,012` cycles (43.83% U-total), decode `3,948,240`
+  cycles (63.49% U-total); one labelled host run `885.9 tok/s`.
+- CPU-path tail profile: linear ~93%, attention/norm/softmax ~6%, Amdahl bound
+  ~12.7–15.9×. Host wall-clock is simulator-dominated; virtual cycles are the
+  architecture metric.
+
 ## Reporting rule
 
 There are two distinct measurement domains and they are never added together:

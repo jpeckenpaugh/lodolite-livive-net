@@ -264,6 +264,45 @@ effective GMAC/s, median simulator µs, and speedup versus single-tile
 streaming. It validates every output and asserts every counter tuple before
 timing, then prints the trade-off note above.
 
+## End-to-end Tiny 2.1 benchmark
+
+`benchmarks/tiny/` is a standalone integration benchmark that runs the Tiny 2.1
+transformer with its linear layers on `lodolite`. It is independent of the root
+package (`[workspace]` of its own) and does not change the crate's dependency
+graph. The Rust `tiny-core` implementation is the golden reference; the model
+file and scenario data stay external and are never committed.
+
+```sh
+cd benchmarks/tiny
+
+# Batch 1 (France latency)
+cargo run --release -- --model /path/to/TINY.BIN
+
+# All 22 scenarios in one lockstep process
+cargo run --release -- \
+  --model /path/to/TINY.BIN \
+  --scenarios /path/to/scenarios.json --batch 22
+
+# 128 slots (cycles 22 scenarios), single labelled host run
+cargo run --release -- \
+  --model /path/to/TINY.BIN \
+  --scenarios /path/to/scenarios.json --batch 128
+```
+
+The benchmark reports two separate domains: deterministic accelerator-only
+cycles/virtual µs/utilization, and host-measured wall-clock/TTFT/tokens/s with
+the simulator included. It validates token-for-token agreement with the CPU
+reference before accepting accelerator results. See
+`docs/TINY_BENCHMARK.md` for the contract and
+`docs/TINY_BENCHMARK_RESULTS.md` for representative results.
+
+Key finding: Tiny's batch-1 autoregressive decode is ~3% array utilization, as
+expected for a single-row stream. Batched prefill and lockstep decode lift the
+linear-layer utilization to ~44–64% while preserving token identity on all 22
+scenarios. Per-output-row weight scales and per-token activation scales factor
+out of the reduction, so the array's int8×int8→int32 accumulation is exact; the
+only new numerical error is activation quantization.
+
 ## Deviations from `concept.md`
 
 `docs/DECISIONS.md` is authoritative where it disagrees with `concept.md`. The

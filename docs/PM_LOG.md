@@ -54,3 +54,20 @@ This log is durable; do not rewrite history, append entries.
   scenario parser, CPU-path tail profile, and two-domain report.
 - M2 must stop and report on the first token divergence; no silent tolerance.
 - No human-in-the-loop blocker.
+
+## 2026-12-04 — M2 accepted, results published
+
+- M2 implemented in commit `76dede8`; tagged `tiny-m2`.
+- Verified locally: 22/22 and 128/128 token match; 22/22 distinct accuracy;
+  exact Q9 tuples for 825 / 1,350 / 4,000 calls; root tests, Clippy, fmt and
+  the four existing benches pass.
+- M2 accelerator-only: batch 1 prefill 86,307 cycles / decode 1,475,616;
+  batch 22 prefill 1,757,382 / decode 1,863,696; batch 128 prefill 10,224,012 /
+  decode 3,948,240.
+- Per-row activation quantization is sufficient for all 22 scenarios; no
+  fallback needed.
+- CPU tail profile: linear ~93%, attention ~4–5%, norm/softmax ~2–3%, Amdahl
+  bound ~12.7–15.9×. Attention is not the first bottleneck on this workload.
+- Published `docs/TINY_BENCHMARK_RESULTS.md` and a root README section.
+- Next decision is product-level: mesh/throughput, expanded evaluation, or
+  stop after live testing. No blocker.
