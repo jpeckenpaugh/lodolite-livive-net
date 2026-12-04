@@ -211,13 +211,136 @@ references. It must not edit files before the PM answers.
 | `HD=24` wastes 25% if attention goes on-array | Keep attention host-side for v1; retrain/HD=16 is a later decision |
 | Benchmark overstates gains vs DOS | Use Rust-WASM and optimized CPU int8 as baselines |
 
-## 7. Immediate next action
+## 7. Interrogation rulings (2026-12-04)
 
-Bootstrap one scoping sub-agent in interrogation mode. It must inspect:
+The scoping sub-agent returned questions Q1–Q9. PM rulings:
 
-- `docs/TINY_BENCHMARK.md` (this file)
-- `src/scheduler.rs`, `src/array.rs`, `src/mac.rs`
-- `/Users/jarad/git/xbox-hv/tiny-rs/tiny-core/src/{format,math,model,lib}.rs`
-- `/Users/jarad/git/tiny-rs-livive-net/dos/TINY.BIN` metadata and README
+### Q1 — end-to-end metric
 
-It must return open questions and a proposed first milestone, not code.
+Two primary tables, never mixed:
+
+- **A. Accelerator-only:** deterministic cycles, virtual µs, useful MACs,
+  U-compute, U-total.
+- **B. Host-measured hybrid:** whole-process wall-clock, TTFT, tokens/s, with
+  the simulator time included and labelled as a host measurement.
+
+Do not invent a "virtual end-to-end" number by adding host wall time to virtual
+cycles. A modelled hybrid number is allowed only as an explicitly labelled
+third table with its assumptions stated. For large batches, report deterministic
+virtual cycles once and take host medians only for runs that fit a documented
+time budget (batch 1 and 22; batch 128 may be a single labelled run).
+
+### Q2 — batch semantics
+
+- M1 does not implement batching.
+- M2 decode is lockstep across independent sequences, each with its own KV cache
+  and position ids; `M = number of active sequences`.
+- M2 prefill is per sequence with `M = prompt_len` initially. Concatenating
+  ragged prompts into one larger M for the linear layers is a later optimization
+  and must not affect attention semantics.
+- Batch 128 is formed deterministically by cycling the 22 scenarios.
+- No padding is introduced in attention. Any linear-layer padding must be
+  reported and excluded from useful MACs.
+
+### Q3 — quantization acceptance
+
+M1 must reproduce France with per-row activation quantization. If it diverges,
+that is a finding to escalate to the PM, not a silent fallback. The harness must
+report the first divergence by layer, position, table, and error. PM will then
+choose between per-16-block scales, fixed-point emulation, or QAT. The 22-scenario
+token-match gate applies to M2, not M1.
+
+### Q4 — golden-reference integration
+
+Reimplement the forward orchestration in `benchmarks/tiny/` using `tiny-core`'s
+public `format` and `math` modules. Include a **CPU control path** that uses
+`tiny_core::math::matvec` inside our orchestration and compares token-for-token
+against `TinyModel::step`. This isolates host-replication errors from lodolite
+errors. Do not edit or fork `tiny-core`. `tiny-core`'s own `#[cfg(test)]` model
+include is not compiled when it is used as a dependency.
+
+### Q5 — evaluation set
+
+M1 uses the France prompt only. M2 reads the 22 scenarios through
+`--scenarios <path>`; do not copy `scenarios.json` or third-party data into this
+repository. A larger evaluation set is deferred until the PM names an
+MIT-compatible source. Accuracy uses the same normalized acceptable-answer rule
+as `scenarios.json` / `ab.js`.
+
+### Q6 — path portability
+
+Phase 0 accepts a documented local sibling checkout. `benchmarks/tiny/README.md`
+must state the required paths:
+
+- `lodolite`: `../..`
+- `tiny-core`: `../../../xbox-hv/tiny-rs/tiny-core`
+- model: supplied by `--model`/`TINY_BIN`, with the known local path documented
+
+No absolute paths in committed `Cargo.toml`. Portable vendoring is a later
+decision gated on licensing.
+
+### Q7 — model and test availability
+
+`--model` overrides `TINY_BIN`; there is no default path. A missing model makes
+the benchmark executable exit non-zero with a clear message. Model-dependent
+tests runtime-skip with a printed reason when neither is set; they must not fail
+`cargo test`. `TINY.BIN` is never committed.
+
+### Q8 — packing and scheduler scope
+
+Transpose each Tiny table once at load into flat `k × n` order and keep `sw[n]`
+separate. Exclude the one-time pack from accelerator cycles; include it in host
+wall-clock. Main numbers use `gemm_i8_shadowed`. Tiled/streamed rows are optional
+comparisons, not required for M1.
+
+### Q9 — cycle gates
+
+Confirmed for `gemm_i8_shadowed`:
+
+```text
+R = ceil(k/16) * ceil(n/16)
+load = 16 + (R - 1)
+compute = R * (m + 31)
+total = 16 + R * (m + 31) + (R - 1)
+useful_macs = m * n * k   (padding excluded from the real shape)
+```
+
+Assert these for the 16³, 32³, 128³ cubes and for Tiny's shapes:
+q/k/v/o `m×96×96`, f1 `m×256×96`, f2 `m×96×256`, logits `m×97×96`.
+
+## 8. Milestone M1 — reference harness and single-layer parity
+
+Authorised scope:
+
+- Create `benchmarks/tiny/` as a standalone package.
+- Parse `TNY2` via `tiny-core::format`; validate the 381,808-byte file and
+  dimensions.
+- Load `--model`/`TINY_BIN` at runtime; never copy model bytes.
+- Reproduce the France answer with `TinyModel::step` as the golden control.
+- Transpose q/k/v/o/f1/f2/emb into flat `k×n` i8 buffers plus `sw[n]`.
+- Implement per-row activation quantization `sa[m]` and call
+  `gemm_i8_shadowed`.
+- Validate raw i32 exactness with `sa=1` and exact cycle tuples for the four
+  Tiny linear shapes.
+- Run France with per-row quantization and report exact match or first
+  divergence.
+
+M1 exit criteria:
+
+1. `benchmarks/tiny` builds and runs with the documented sibling paths.
+2. Root `cargo test`, `cargo test --release`, Clippy, and the four existing
+   benches are untouched and pass.
+3. France golden output matches the known string from `tiny-core`.
+4. With `sa=1`, every Tiny linear shape matches a scalar i32 reference exactly
+   and the shadowed cycle tuple matches Q9.
+5. France either matches token-for-token with per-row quantization or produces
+   a first-divergence report for PM fallback.
+
+M1 does not implement batching, mesh, QK/AV on the array, or an expanded eval
+set.
+
+## 9. Immediate next action
+
+Send the Q1–Q9 rulings to the scoping sub-agent session and authorise M1. The
+sub-agent must commit only its own new files, report the exact commands and
+results, and stop at the M1 exit criteria for PM review.
