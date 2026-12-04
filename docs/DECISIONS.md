@@ -267,4 +267,84 @@ The gain over v2a is `16(R-1)` hidden load ticks minus `R-1` charged swaps = `15
 
 - `tests/shadow.rs`: 8-byte `MacCore`; reversed 16-tick shadow settle; `ComputeLoadShadow` equals `Compute` on `act/psum/weight` while updating only shadow; `reset_datapath` preserves weights and shadow; `load_weight_tile` preserves shadow; swap-before-drain is demonstrably wrong; swap-instead-of-final-tick loses `C[M-1][15]`; `R = 1` parity with `gemm_i8_streamed`; bit-exactness for 32³/128³, non-multiple `M`, `N > 16`, `K > 16`, extremes; counter tuples above; repeated runs identical; useful MACs never double-counted.
 - `benches/shadow.rs` (harness=false): tiled vs streamed vs shadowed for 32³ and 128³, showing load/compute/swap/total cycles, virtual time, utilization, simulator time, and cycle savings. Uses the same validation-before-timing discipline.
-- README and `concept.md` status updated to v2b implemented, v2c proposed.
+- README and `concept.md` status updated to v2b implemented (at that milestone v2c was still proposed; it is now implemented per §11).
+
+## 11. v2c — Mesh, north-psum, and K-chain (accepted)
+
+### 11.1 `BoundaryIn::north_psum`
+
+- Add `pub north_psum: [i32; DIM]` (breaks struct literals; update with `..Default::default()`).
+- In `step()`, row 0 uses `input.north_psum[c]` for compute signals (`Compute` and `ComputeLoadShadow`); rows `r > 0` use `snap[r-1][c].psum`. Non-compute signals ignore it.
+- A zero `north_psum` reproduces every v1/v2a/v2b result exactly.
+- Worst-case accumulator bound becomes `32 * 128 * 128 = 524_288` for a K=32 chain; still `i32`.
+
+### 11.2 `LodoliteMesh<ROWS, COLS>`
+
+```rust
+pub struct LodoliteMesh<const ROWS: usize, const COLS: usize> { /* four VirtualNpu tiles + mesh counters */ }
+impl<const R: usize, const C: usize> LodoliteMesh<R, C> {
+    pub fn new() -> Self;                 // core::array::from_fn; not const
+    pub fn tile(&self, row: usize, col: usize) -> &VirtualNpu;
+}
+impl Default for LodoliteMesh<R, C>;
+impl LodoliteMesh<2, 2> {
+    pub fn counters(&self) -> MeshCounters;
+    pub fn reset_counters(&mut self);
+    pub fn gemm_i8_tensor_parallel(&mut self, a: &[i8], b: &[i8], c: &mut [i32], m: usize, n: usize, k: usize);
+    pub fn conv3x3_data_parallel(&mut self, img: &[i8], kernel: &[i8; 9], out: &mut [i32], h: usize, w: usize);
+}
+```
+
+```rust
+pub struct MeshCounters {
+    pub cycles: u64,          // global coordinator ticks
+    pub load_cycles: u64,     // 16 per pass (all four tiles loaded in parallel)
+    pub compute_cycles: u64,  // cycles - load_cycles
+    pub stagger_cycles: u64,  // 17 per chained pass (lower row waiting)
+    pub raw_macs: u64,        // cycles * 4 * 256
+    pub useful_macs: u64,
+    pub tiles: [Counters; 4], // row-major per-tile snapshots
+}
+```
+
+Every tile is stepped **every** global tick (`Compute` or `Stall`), so each tile's `total_cycles == mesh.cycles` and `raw_macs == sum(tile.raw_macs) == cycles*1024`. Do not derive mesh utilization from summed load ticks.
+
+### 11.3 Tensor-parallel K-chain timing (strict two-phase)
+
+Both tiles are clocked simultaneously and sample pre-edge values. The lower tile therefore starts **17 ticks** after the upper tile (not 16): at global tick `T`, the lower edge sees the upper pin latched at `T-1`, whose deskew label is `T-17-n`.
+
+- A chained pass (K covering both halves) spans `M + 48` compute ticks: upper `M+31` (`0..M+30`), lower stalls `0..16`, then runs `M+31` (`17..M+47`). Last output `C[M-1][15]` is captured at tick `M+47`.
+- Capture from the lower row after `step()`: `m = T - 33 - n`. Capture from the upper row (single-half pass): `m = T - 16 - n`.
+- A pass with no valid lower K-half uses `M+31` and no stagger.
+- Per pass: 16 parallel load ticks + the compute span. For 128³: 4 K-passes × 4 N-passes = 16 passes; `16*(16 + 128 + 48) = 16*192 = 3,072` cycles; `load=256`, `compute=2,816`, `stagger=272`; useful `2,097,152`; U-total **66.67%**.
+
+The coordinator must snapshot the upper `south_outputs()` **before** stepping any tile each tick, then feed those pins to the lower row. This is the registered previous-edge value, not a same-tick path. Tests must prove that starting the lower row one tick earlier corrupts the result.
+
+### 11.4 Tensor-parallel driver
+
+- Loop `k_pass` in steps of 32 and `n_pass` in steps of 32. For each pass, build the four 16×16 weight tiles (`k0..k0+32`, `n0..n0+32`), zero-filling out of range.
+- Load all four tiles in parallel for 16 global ticks (`LoadWeight` per tile), then reset all four datapaths once.
+- Upper row computes `A[m][k0+kk]`; lower row computes `A[m][k0+16+kk]` with `north_psum` from the upper pins. Right column handles `n0+16..`.
+- Capture only the final row: lower if the pass is chained, otherwise upper. Columns map to `n0 + col*16 + nn`.
+- Record `M * valid_n * valid_k` on each active tile; aggregate equals `M*N*K` for the pass.
+- `useful_macs` must never count upper partials as products.
+
+### 11.5 Data-parallel 3×3 convolution
+
+- Partition the `P = (h-2)*(w-2)` valid output positions into four contiguous balanced chunks: `P/4 + (i < P%4)`.
+- Load the same kernel weight tile into all four tiles in parallel (16 ticks), reset once.
+- Each tile `i` runs one `P_i + 31` stream over its chunk (positions mapped back to the full image); tiles that finish early `Stall`.
+- Capture each chunk's `out[start + src]` exactly once. Mesh compute span is `max_i(P_i + 31)`; 64×64 gives `16 + 992 = 1,008` cycles, useful `34,596`, U-total ≈3.35%, speedup ≈3.86× over single-tile streamed conv. Tiles are independent; no cross-tile reduction.
+
+### 11.6 Honesty constraints
+
+- Mesh peak is 512 GMAC/s = 1.024 TOPS (2 ops/MAC).
+- K-chaining trades 4× silicon for lower latency on one large GEMM; it does **not** beat v2b shadowed per-tile utilization (128³: 66.67% mesh vs 79.88% single-tile). Report both.
+- Data parallelism raises throughput for independent work; it does not improve single-problem utilization. Report speedup and U side by side.
+- Docs must state the 17-tick stagger cost (concept Revision 01's “63 ticks / 16-tick stagger” is corrected to **64 ticks / 17-tick stagger** for M=16).
+
+### 11.7 Verification
+
+- `tests/mesh.rs`: zero `north_psum` regression; direct K=32 chain vs naive; column-alignment test (B nonzero in one column/row); negative one-tick-early stagger test; M/N/K sweeps including 1,15,16,17,31,32,33,47,64; extremes; 128³ output + exact 3,072 cycles; conv non-square/non-divisible/tiny; repeated-run determinism; per-tile and mesh counter invariants; useful `M*N*K` / `positions*9`; mesh `size_of` ≈8 KiB.
+- `benches/mesh.rs` (harness=false): single streamed vs single shadowed vs tensor mesh for 128³, and streamed vs data-parallel conv for 64×64; cycle/µs/U/speedup columns; validate outputs before timing.
+- README, `concept.md` Revision 01 (63→64, 16→17 stagger, status v2c implemented), and this section updated.

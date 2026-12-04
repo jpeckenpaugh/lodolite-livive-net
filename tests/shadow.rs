@@ -571,6 +571,7 @@ fn partial_shadow_feed_does_not_settle() {
             BoundaryIn {
                 west: [0; DIM],
                 weight_north: w[logical],
+                ..Default::default()
             },
         );
     }
@@ -589,6 +590,7 @@ fn partial_shadow_feed_does_not_settle() {
         BoundaryIn {
             west: [0; DIM],
             weight_north: w[0],
+            ..Default::default()
         },
     );
     assert_eq!(npu.shadow_grid(), w, "final tick must complete the settle");
@@ -618,6 +620,7 @@ fn shadow_snapshot_prevents_same_tick_teleport() {
         BoundaryIn {
             west: [0; DIM],
             weight_north: x,
+            ..Default::default()
         },
     );
     let after_first = npu.shadow_grid();
@@ -638,6 +641,7 @@ fn shadow_snapshot_prevents_same_tick_teleport() {
         BoundaryIn {
             west: [0; DIM],
             weight_north: y,
+            ..Default::default()
         },
     );
     let after_second = npu.shadow_grid();
@@ -675,6 +679,7 @@ fn preload_window(
             BoundaryIn {
                 west: [0; DIM],
                 weight_north,
+                ..Default::default()
             },
         );
     }
@@ -780,6 +785,7 @@ fn shadow_grid_starts_zero_and_holds_next_tile_after_preload() {
         let input = BoundaryIn {
             west: [0; DIM],
             weight_north: next[DIM - 1 - tick],
+            ..Default::default()
         };
         npu.step(ControlSignal::ComputeLoadShadow, input);
     }

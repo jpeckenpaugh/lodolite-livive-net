@@ -70,8 +70,9 @@ impl ControlSignal {
 /// | `psum`          | `i32`| 4     | Accumulator and south-neighbor-readable latch     |
 ///
 /// The remaining byte is padding. `psum` never saturates or requantizes:
-/// the worst-case magnitude over one tile is `16 * 128 * 128 = 262_144`,
-/// which fits comfortably in `i32`.
+/// the worst-case magnitude over one array is `16 * 128 * 128 = 262_144`, and
+/// a K=32 chain of two arrays reaches `32 * 128 * 128 = 524_288`; both fit
+/// comfortably in `i32`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MacCore {
     /// Activation latched from the west neighbor (or west boundary).

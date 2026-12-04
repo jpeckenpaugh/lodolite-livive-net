@@ -92,7 +92,7 @@ Implement three deterministic benchmark workloads comparing **Host Wall-Clock Ti
 
 ## Revision 01 — Scaling via Folding & Divide-and-Conquer
 
-**Status:** **v2a and v2b are implemented** — `gemm_i8_streamed` and `conv3x3_streamed` ship as additive APIs with the `U(T)` report in `benches/streaming.rs`, and shadow weights ship as the additive `gemm_i8_shadowed` scheduler with its report in `benches/shadow.rs`. v2c (mesh / K-chain) remains proposed. The v1 specification in §1–§6 and its implemented baseline remain authoritative; the v2 acceptance criteria below are unchanged.
+**Status:** **v2a, v2b, and v2c are implemented** — `gemm_i8_streamed` and `conv3x3_streamed` ship as additive APIs with the `U(T)` report in `benches/streaming.rs`; shadow weights ship as the additive `gemm_i8_shadowed` scheduler with its report in `benches/shadow.rs`; and the `LodoliteMesh<2, 2>` tensor/data-parallel drivers ship with `BoundaryIn::north_psum` and the report in `benches/mesh.rs`. The v1 specification in §1–§6 and its implemented baseline remain authoritative; the v2 acceptance criteria below are unchanged.
 
 ### 1. Scale Model & Reference Numbers
 
@@ -112,7 +112,7 @@ Keep the verified `16×16` `VirtualNpu` intact and wrap four instances in a dete
 * **Tensor-Parallel Mode (large GEMMs):**
   * **N-split:** Split output channels across twin columns — `N ∈ [0, 16)` and `[16, 32)` — and broadcast the same West → East activations to both.
   * **K-chain:** Feed the upper tile's registered South output pins into the lower tile's North edge to reduce `K = 32` in one pass. This requires extending `BoundaryIn` with `north_psum: [i32; DIM]`; v1 hardcodes a zero North boundary.
-  * **Timing:** The lower tile must start **16 ticks after** the upper tile so the registered `south_outputs()` arrives exactly when its row 0 needs it. A `K = 32` pass therefore takes **63 ticks** (47 + 16 stagger), not 47. Once filled, a stream of M rows exits at roughly one C row per tick, approaching ~100% steady-state utilization; the first and last rows still pay fill/drain.
+  * **Timing:** The lower tile must start **17 ticks after** the upper tile so the registered `south_outputs()` arrives exactly when its row 0 needs it under strict pre-edge sampling. A `K = 32` pass therefore takes **64 ticks** (47 + 17-tick stagger), not 47. Once filled, a stream of M rows exits at roughly one C row per tick, approaching ~100% steady-state utilization; the first and last rows still pay fill/drain.
 * **Data-Parallel Mode (small convolutions):** Dispatch independent filters or spatial patches to each quadrant. This raises aggregate throughput ~4×, but **does not improve per-tile utilization**; each quadrant retains its own internal padding.
 * **Determinism:** Chained tiles must read the registered South output (previous-tick latch), never a same-tick combinational path.
 
@@ -151,7 +151,7 @@ Ideal latencies assume 100% utilization. Realistic latency must divide by the ac
 
 1. **Safety & portability preserved:** `#![no_std]`, `#![forbid(unsafe_code)]`, zero runtime dependencies, warning-free on stable; v1 gates continue to pass.
 2. **North-psum boundary:** `BoundaryIn::north_psum` is implemented and unit-tested; a zero boundary reproduces v1 results exactly.
-3. **K-chain bit-exactness:** A `K = 32` tensor-parallel pass matches a naive `i32` reference for full tiles, extreme values (`-128`, `127`), and non-multiple dimensions, using the 16-tick lower-tile stagger.
+3. **K-chain bit-exactness:** A `K = 32` tensor-parallel pass matches a naive `i32` reference for full tiles, extreme values (`-128`, `127`), and non-multiple dimensions, using the 17-tick lower-tile stagger.
 4. **M-stream scheduler:** Streaming `T = 1..=64` M-tiles through one weight tile is bit-exact, performs no inter-tile datapath reset, and emits a measured `U(T)` curve matching the compute-only `16T / (16T + 31)` model (and the `16T / (16T + 47)` model when the initial load is counted).
 5. **Shadow weights:** Preload occurs during compute, the swap is proven safe at a drained/staggered boundary, results remain bit-exact, and `size_of::<MacCore>() == 8` is asserted.
 6. **Mesh determinism:** Tensor-parallel and data-parallel modes produce identical results across repeated runs and match per-tile reference executions.

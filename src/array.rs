@@ -11,13 +11,21 @@ use crate::{CYCLE_NS, DIM, MACS_PER_CYCLE};
 /// Boundary inputs presented to the north and west edges of the array.
 ///
 /// `west[k]` feeds array row `k` (the reduction index); `weight_north[n]`
-/// feeds array column `n` (the output channel).
+/// feeds array column `n` (the output channel); `north_psum[n]` supplies the
+/// incoming partial sum for column `n` at the north edge (row 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BoundaryIn {
     /// Activations entering the west edge, indexed by array row (`k`).
     pub west: [i8; DIM],
     /// Weights entering the north edge, indexed by array column (`n`).
     pub weight_north: [i8; DIM],
+    /// Partial sums entering the north edge, indexed by array column (`n`).
+    ///
+    /// Row 0 adds `north_psum[n]` on compute signals instead of starting from
+    /// zero. This is how a second tile is chained below a first one in a
+    /// K-split mesh. Non-compute signals ignore this field. Leaving it zero
+    /// reproduces the standalone-array behavior exactly.
+    pub north_psum: [i32; DIM],
 }
 
 /// Read-only snapshot of a single core's registers.
@@ -95,7 +103,8 @@ impl VirtualNpu {
     ///
     /// - `west_act = input.west[r]` at `c == 0`, else
     ///   `snap[r][c - 1].act_latch`;
-    /// - `north_psum = 0` at `r == 0`, else `snap[r - 1][c].psum`;
+    /// - `north_psum = input.north_psum[c]` at `r == 0`, else
+    ///   `snap[r - 1][c].psum`;
     /// - `north_weight = input.weight_north[c]` at `r == 0`, else
     ///   `snap[r - 1][c].weight`;
     /// - `north_shadow = input.weight_north[c]` at `r == 0`, else
@@ -123,7 +132,7 @@ impl VirtualNpu {
                 } else {
                     snap_row[c - 1].act_latch
                 };
-                let north_psum = north_row.map_or(0, |row| row[c].psum);
+                let north_psum = north_row.map_or(input.north_psum[c], |row| row[c].psum);
                 let north_weight = north_row.map_or(input.weight_north[c], |row| row[c].weight);
                 let north_shadow =
                     north_row.map_or(input.weight_north[c], |row| row[c].shadow_weight);
@@ -285,6 +294,7 @@ impl VirtualNpu {
             let input = BoundaryIn {
                 west: [0; DIM],
                 weight_north: w[logical],
+                ..Default::default()
             };
             self.step(ControlSignal::LoadWeight, input);
         }
@@ -302,6 +312,7 @@ impl VirtualNpu {
             let input = BoundaryIn {
                 west: [0; DIM],
                 weight_north: w[logical],
+                ..Default::default()
             };
             self.step(ControlSignal::LoadShadow, input);
         }
@@ -611,5 +622,115 @@ mod tests {
             c.load_cycles + c.compute_cycles + c.stall_cycles
         );
         assert_eq!(c.raw_macs, 6 * MACS_PER_CYCLE);
+    }
+
+    #[test]
+    fn zero_north_psum_reproduces_v1() {
+        // A standalone array with an explicit zero north bus must produce the
+        // ordinary v1 deskewed `16 × 16 × 16` result.
+        let mut a = [[0i8; DIM]; DIM];
+        let mut b = [[0i8; DIM]; DIM];
+        for (m, row) in a.iter_mut().enumerate() {
+            for (k, cell) in row.iter_mut().enumerate() {
+                *cell = ((m * 3 + k * 5) % 17) as i8 - 8;
+            }
+        }
+        for (k, row) in b.iter_mut().enumerate() {
+            for (n, cell) in row.iter_mut().enumerate() {
+                *cell = ((k * 7 + n * 11) % 13) as i8 - 6;
+            }
+        }
+        let mut expected = [[0i32; DIM]; DIM];
+        for (m, exp_row) in expected.iter_mut().enumerate() {
+            for (n, value) in exp_row.iter_mut().enumerate() {
+                for k in 0..DIM {
+                    *value += (a[m][k] as i32) * (b[k][n] as i32);
+                }
+            }
+        }
+
+        let mut npu = VirtualNpu::new();
+        npu.load_weight_tile(&b);
+        let mut actual = [[0i32; DIM]; DIM];
+        for tick in 0..COMPUTE_CYCLES as usize {
+            let mut input = BoundaryIn {
+                north_psum: [0; DIM],
+                ..Default::default()
+            };
+            for (k, west) in input.west.iter_mut().enumerate() {
+                let m = tick as isize - k as isize;
+                if (0..DIM as isize).contains(&m) {
+                    *west = a[m as usize][k];
+                }
+            }
+            npu.step(ControlSignal::Compute, input);
+            for (n, &value) in npu.south_outputs().iter().enumerate() {
+                let m = tick as isize - DIM as isize - n as isize;
+                if (0..DIM as isize).contains(&m) {
+                    actual[m as usize][n] = value;
+                }
+            }
+        }
+        assert_eq!(actual, expected);
+        assert_eq!(BoundaryIn::default().north_psum, [0; DIM]);
+    }
+
+    #[test]
+    fn direct_north_psum_injection_accumulates() {
+        let mut weight = [[0i8; DIM]; DIM];
+        for row in weight.iter_mut() {
+            for cell in row.iter_mut() {
+                *cell = 3;
+            }
+        }
+        let mut npu = VirtualNpu::new();
+        npu.load_weight_tile(&weight);
+
+        let mut injected = [0i32; DIM];
+        for (c, value) in injected.iter_mut().enumerate() {
+            *value = 100 + c as i32;
+        }
+        let input = BoundaryIn {
+            north_psum: injected,
+            ..Default::default()
+        };
+        npu.step(ControlSignal::Compute, input);
+
+        // Row 0 adds the injected partial sum directly (west is zero).
+        for (c, &expected) in injected.iter().enumerate() {
+            assert_eq!(npu.core_state(0, c).psum, expected, "row 0 column {c}");
+        }
+    }
+
+    #[test]
+    fn snapshot_prevents_same_tick_north_psum_teleport() {
+        let mut npu = VirtualNpu::new();
+        let first = [11i32; DIM];
+        npu.step(
+            ControlSignal::Compute,
+            BoundaryIn {
+                north_psum: first,
+                ..Default::default()
+            },
+        );
+        // Row 1 must not see this tick's injected value; it still holds zero.
+        for (c, &expected) in first.iter().enumerate() {
+            assert_eq!(npu.core_state(0, c).psum, expected);
+            assert_eq!(npu.core_state(1, c).psum, 0, "teleported at column {c}");
+        }
+
+        let second = [22i32; DIM];
+        npu.step(
+            ControlSignal::Compute,
+            BoundaryIn {
+                north_psum: second,
+                ..Default::default()
+            },
+        );
+        // Row 1 sees the *previous* tick's row-0 value, not the new edge value.
+        for (c, &edge) in second.iter().enumerate() {
+            assert_eq!(npu.core_state(0, c).psum, edge);
+            assert_eq!(npu.core_state(1, c).psum, first[c], "column {c}");
+        }
     }
 }

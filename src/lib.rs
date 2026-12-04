@@ -44,10 +44,12 @@
 
 pub mod array;
 pub mod mac;
+pub mod mesh;
 pub mod scheduler;
 
 pub use array::{BoundaryIn, CoreState, Counters, VirtualNpu};
 pub use mac::{ControlSignal, MacCore};
+pub use mesh::{LodoliteMesh, MeshCounters};
 pub use scheduler::{conv3x3, conv3x3_streamed, gemm_i8, gemm_i8_shadowed, gemm_i8_streamed};
 
 /// Edge length of the square systolic array (rows and columns).

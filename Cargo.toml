@@ -25,3 +25,7 @@ harness = false
 [[bench]]
 name = "shadow"
 harness = false
+
+[[bench]]
+name = "mesh"
+harness = false

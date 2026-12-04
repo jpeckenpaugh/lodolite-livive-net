@@ -34,14 +34,17 @@ cargo bench --bench streaming
 
 # Run the v2b tiled-vs-streamed-vs-shadowed comparison
 cargo bench --bench shadow
+
+# Run the v2c streamed-vs-shadowed-vs-mesh and data-parallel conv tables
+cargo bench --bench mesh
 ```
 
 Benchmark targets are declared with `harness = false`. The workload table
 covers a small dense GEMM, a 3×3 valid convolution, and a larger GEMM; the
-streaming and shadow tables are described below. All three harnesses
-(`workloads`, `streaming`, `shadow`) validate every simulator result against a
-naive scalar `i32` reference once before timing, warm up, and report the median
-of five runs.
+streaming, shadow, and mesh tables are described below. All four harnesses
+(`workloads`, `streaming`, `shadow`, `mesh`) validate every simulator result
+against a naive scalar `i32` reference once before timing, warm up, and report
+the median of five runs.
 
 ## Public constants
 
@@ -200,6 +203,66 @@ counts, virtual µs, utilization, median simulator µs, and the total-cycle delt
 versus tiled for 32³ and 128³. Like the other harnesses it validates all three
 outputs against a naive scalar `i32` reference and asserts the exact counter
 tuples before printing.
+
+### v2c — Mesh, `north_psum`, and K-chain (additive)
+
+v2c adds `BoundaryIn::north_psum`, `LodoliteMesh<2, 2>`, and the mesh
+schedulers `gemm_i8_tensor_parallel` and `conv3x3_data_parallel` alongside the
+existing v1/v2a/v2b APIs. A zero `north_psum` reproduces every earlier result
+exactly, so the existing schedulers and their cycle tuples are untouched.
+
+`LodoliteMesh<2, 2>` owns four independent 16 × 16 `VirtualNpu` tiles (1,024
+cores total) and steps all of them on every global tick. Its peak is **512
+GMAC/s = 1.024 TOPS** at 500 MHz, and the four grids plus counters occupy about
+**8 KiB**. The mesh reports `MeshCounters` (global cycles, load, compute,
+stagger, raw/useful MACs, and per-tile snapshots); every tile's
+`total_cycles == mesh.cycles` and the summed tile `raw_macs` equals
+`cycles × 4 × 256`.
+
+- **Tensor parallelism (`gemm_i8_tensor_parallel`).** `K` is split across the
+  two rows and `N` across the two columns. Each pass covers a 32-wide `K` slice
+  and a 32-wide `N` slice with four 16 × 16 weight tiles loaded in parallel
+  (16 ticks), then resets the four datapaths once. The upper row runs `M + 31`
+  compute ticks; when a lower `K` half exists, the lower row stalls for **17
+  strict ticks** before running its own `M + 31` ticks, so a chained pass spans
+  `M + 48` compute ticks. The coordinator snapshots the upper
+  `south_outputs()` before stepping any tile, so the lower north edge sees the
+  registered previous-edge partial sum. Capture from the lower row after
+  `step()` is `m = T - 33 - n`; the single-half upper row uses `m = T - 16 - n`.
+  A `K = 32` pass therefore takes **64 ticks** (47 + 17), not 63 (47 + 16):
+  strict pre-edge sampling means the lower tile starts at tick 17.
+- **Data parallelism (`conv3x3_data_parallel`).** The `P = (h-2)(w-2)` valid
+  output positions are split into four contiguous balanced chunks
+  (`P/4 + (i < P%4)`). One kernel weight tile is loaded into all four tiles in
+  parallel, and each tile streams `P_i + 31` ticks over its own positions;
+  tiles that finish early stall. Nothing is reduced across tiles.
+
+Checkpoints:
+
+| Workload | Mode | Load | Compute | Stagger | Total | Useful MACs | U-total | Virtual |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128³ | streamed single | 1,024 | 10,176 | 0 | 11,200 | 2,097,152 | 73.14% | 22.400 µs |
+| 128³ | shadowed single | 79 | 10,176 | 0 | 10,255 | 2,097,152 | 79.88% | 20.510 µs |
+| 128³ | tensor mesh | 256 | 2,816 | 272 | 3,072 | 2,097,152 | 66.67% | 6.144 µs |
+| conv 64×64 | streamed single | 16 | 3,875 | 0 | 3,891 | 34,596 | 3.47% | 7.782 µs |
+| conv 64×64 | data-parallel mesh | 16 | 992 | 0 | 1,008 | 34,596 | 3.35% | 2.016 µs |
+
+**Honest trade-offs.** K-chaining trades 4× the silicon and a 17-tick stagger
+for **lower latency on one large GEMM**; it does not raise per-tile efficiency.
+The v2b shadowed single tile reaches **79.88%** U-total at 128³ versus
+**66.67%** for the mesh, because the mesh spends cycles on partial-sum handoff
+and staggered fill. Measured against single-tile streaming, the mesh is about
+**3.65×** faster at 128³. Data parallelism raises **throughput for independent
+work** (conv 64×64: **≈3.86×**) rather than single-problem utilization; the
+mesh U-total there is 3.35% versus 3.47% for one streamed tile. Effective GMAC/s
+uses each configuration's own silicon width, so the 128³ mesh reaches about
+341 GMAC/s useful versus 94 GMAC/s streamed and 102 GMAC/s shadowed.
+
+`cargo bench --bench mesh` prints both tables with load, compute, stagger, and
+total cycles, virtual µs, useful MACs, compute-only and total utilization,
+effective GMAC/s, median simulator µs, and speedup versus single-tile
+streaming. It validates every output and asserts every counter tuple before
+timing, then prints the trade-off note above.
 
 ## Deviations from `concept.md`
 
