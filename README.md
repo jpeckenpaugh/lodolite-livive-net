@@ -264,6 +264,16 @@ effective GMAC/s, median simulator µs, and speedup versus single-tile
 streaming. It validates every output and asserts every counter tuple before
 timing, then prints the trade-off note above.
 
+## Live browser demo
+
+<https://lodolite.livive.net/> runs the simulator in the browser via raw
+WebAssembly (`web/`). The Tiny 2.1 panel streams a prompt/answer with the linear
+layers on `lodolite`; the microbenchmark panel runs shadowed GEMM and tiled
+convolution live. Model and scenario data are fetched from
+`tiny.livive.net` at runtime and are not committed. Virtual cycles are shown
+separately from noisy browser wall-clock. Build with `web/build.sh`; see
+`docs/WEB_DEMO.md`.
+
 ## End-to-end Tiny 2.1 benchmark
 
 `benchmarks/tiny/` is a standalone integration benchmark that runs the Tiny 2.1
