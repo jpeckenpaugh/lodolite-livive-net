@@ -1,0 +1,166 @@
+# lodolite — Implementation Decisions (PM Rulings)
+
+Authoritative contract for all implementers. Derived from `concept.md` after
+interrogation. Where this document disagrees with `concept.md`, **this document
+wins**; deviations are deliberate and listed in §8.
+
+## 1. Crate layout & build
+
+- Package name `lodolite`, manifest at repo root (`/Users/jarad/git/lodolite-livive-net/Cargo.toml`).
+- `edition = "2021"`, `rust-version = "1.70"`, `license = "MIT"`, **zero dependencies** and **zero dev-dependencies**.
+- `src/lib.rs` starts with `#![no_std]`, `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`.
+  No `std` feature. Integration tests (`tests/`) and benches are separate crates and may use `std`.
+- Spec's `src/core.rs` is renamed **`src/mac.rs`** to avoid shadowing the `core` crate under `no_std`.
+- `.gitignore` contains `/target`; commit `Cargo.lock`.
+
+## 2. Constants (`src/lib.rs`, single source of truth)
+
+```rust
+pub const DIM: usize = 16;
+pub const CLOCK_HZ: u64 = 500_000_000;
+pub const CYCLE_NS: f64 = 2.0;
+pub const MACS_PER_CYCLE: u64 = 256;   // DIM * DIM
+pub const LOAD_CYCLES: u64 = 16;       // DIM
+pub const FILL_CYCLES: u64 = 15;       // DIM - 1
+pub const COMPUTE_CYCLES: u64 = 47;    // 3*DIM - 1, incl. output-pin stage
+pub const TILE_COMPUTE_CYCLES: u64 = 47;
+pub const TILE_TOTAL_CYCLES: u64 = 63; // LOAD + COMPUTE (4*DIM - 1)
+```
+
+## 3. Dataflow & index orientation
+
+- **Array row = reduction index `k`; array column = output channel `n`.** Core `(k, n)` parks weight `B[k][n]`.
+- Computed product: `C[m][n] = Σ_{k=0..15} A[m][k] * B[k][n]`. `A` is `M×K`, `B` is `K×N`, `C` is `M×N`.
+- At compute tick `t` (0-based from compute start), boundary input to array row `k` is:
+  `west[k] = A[m][k]` where `m = t - k`, for `0 <= m < 16`; otherwise `0`.
+  (Equivalently: the stream for row `k` is column `k` of `A`, delayed by `k` ticks.)
+- PE `(k, n)` performs its product at `t = m + k + n`; the partial sum for `(m, n)` reaches row 15 at `t = m + n + 15` and the **south output register at `t = m + n + 16`**.
+- Deskew rule: after calling `step()` for tick `t`, `south_outputs()[n]` holds `C[m][n]` for `m = t - 16 - n` when `0 <= m < 16`.
+- Last useful output `C[15][15]` is readable after tick `t = 46`. **Compute spans ticks `0..=46` = 47 steps.**
+
+## 4. `MacCore` (`src/mac.rs`)
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MacCore {
+    pub act_latch: i8,
+    pub weight: i8,
+    pub psum: i32,       // psum IS the accumulator and the south-neighbor-readable latch
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControlSignal { #[default] Stall, LoadWeight, Compute }
+
+impl MacCore {
+    pub const fn new() -> Self; // all zero
+    /// Pure FSM tick. Inputs are the *previous* tick's snapshots from neighbors.
+    pub fn tick(&mut self, ctrl: ControlSignal, west_act: i8, north_psum: i32, north_weight: i8);
+}
+```
+
+Per-signal semantics (exclusive; no overlap):
+- `Stall`: no register changes.
+- `LoadWeight`: `weight = north_weight`; `act_latch` and `psum` unchanged.
+- `Compute`: `act_latch = west_act`; `psum = north_psum + (west_act as i32) * (weight as i32)`.
+- No saturation, no requantization. Max `|psum| = 16 * 128 * 128 = 262_144`, fits `i32`. Document this bound.
+- `Default` means all-zero; zero weights are valid. No per-core `loaded` flag.
+
+## 5. `VirtualNpu` (`src/array.rs`)
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoundaryIn { pub west: [i8; DIM], pub weight_north: [i8; DIM] }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoreState { pub row: usize, pub col: usize, pub act_latch: i8, pub weight: i8, pub psum: i32 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    pub total_cycles: u64, pub load_cycles: u64, pub compute_cycles: u64,
+    pub stall_cycles: u64, pub raw_macs: u64, pub useful_macs: u64,
+}
+
+pub struct VirtualNpu { /* private: cores, south_out, east_out, counters */ }
+
+impl VirtualNpu {
+    pub const fn new() -> Self;
+    pub fn step(&mut self, ctrl: ControlSignal, input: BoundaryIn);
+    pub fn south_outputs(&self) -> [i32; DIM];
+    pub fn east_outputs(&self) -> [i8; DIM];
+    pub fn core_state(&self, row: usize, col: usize) -> CoreState; // panics if out of bounds
+    pub fn activation_grid(&self) -> [[i8; DIM]; DIM];
+    pub fn psum_grid(&self) -> [[i32; DIM]; DIM];
+    pub fn counters(&self) -> Counters;
+    pub fn reset_counters(&mut self);
+    pub fn record_useful(&mut self, macs: u64);
+    pub fn reset_datapath(&mut self); // zero act_latch + psum grid, south_out, east_out; keep weights + counters
+    pub fn virtual_time_ns(&self) -> u64;            // total_cycles * 2
+    pub fn utilization_ppm(&self) -> u64;            // useful_macs * 1e6 / raw_macs (0 if raw == 0)
+    pub fn compute_utilization_ppm(&self) -> u64;    // useful_macs * 1e6 / (compute_cycles * 256)
+}
+impl Default for VirtualNpu { /* new() */ }
+```
+
+Two-phase `step()` is mandatory:
+1. **Snapshot** the entire `cores` grid (`let snap = self.cores;` — 2 KiB stack, `Copy`).
+2. **Commit** all writes using only `snap` + `input`.
+3. Compute phase, for each `(r, c)`:
+   - `west_act = if c == 0 { input.west[r] } else { snap[r][c-1].act_latch }`
+   - `north_psum = if r == 0 { 0 } else { snap[r-1][c].psum }`
+   - `north_weight = if r == 0 { input.weight_north[c] } else { snap[r-1][c].weight }`
+   - call `self.cores[r][c].tick(ctrl, west_act, north_psum, north_weight)`
+4. On `Compute` only: `south_out[c] = snap[DIM-1][c].psum` (output-pin stage, hence the 47th tick); `east_out[r] = self.cores[r][DIM-1].act_latch` after commit (debug only).
+5. Every `step()` increments `total_cycles`, exactly one of `load/compute/stall_cycles`, and `raw_macs += 256`.
+
+All counters `u64`. No per-core control branching (uniform edge predicates are fine).
+
+**Weight-load reversal:** the caller feeds `weight_north` so that row `r` settles on original `B[r]`.
+At load tick `t` (`0..16`), the scheduler passes **logical row `DIM-1-t`**. After 16 ticks core `(r, c)` holds `B[r][c]`.
+Provide a helper on `VirtualNpu` if useful, e.g. `load_weight_tile(&mut self, w: &[[i8; DIM]; DIM])`.
+
+## 6. Scheduler (`src/scheduler.rs`, no allocation, caller-owned buffers)
+
+```rust
+/// Row-major a: m×k, b: k×n, c: m×n. `c` must be zeroed by caller; results accumulate into it.
+pub fn gemm_i8(npu: &mut VirtualNpu, a: &[i8], b: &[i8], c: &mut [i32], m: usize, n: usize, k: usize);
+
+/// Valid (no) padding, stride 1, 3×3. `img` is h×w row-major i8 (grayscale already centered p-128),
+/// `out` is (h-2)×(w-2) row-major i32, zeroed by caller. Accumulates.
+pub fn conv3x3(npu: &mut VirtualNpu, img: &[i8], kernel: &[i8; 9], out: &mut [i32], h: usize, w: usize);
+```
+
+- Tiling: `ceil(M/16) × ceil(N/16) × ceil(K/16)`; loop order **K-tile → N-tile → M-tile** so each `B` tile loads once and is reused across all M tiles. Out-of-range reads return `0`; out-of-range writes are skipped. No padding buffers materialized.
+- Per tile: 16 `LoadWeight` steps (reverse row order per §5), then `npu.reset_datapath()`, then 47 `Compute` steps; capture via deskew rule in §3; `npu.record_useful(valid_m * valid_n * valid_k)` per completed tile (real MACs, **excluding padding**). The datapath reset isolates tiles so intermediate state never depends on prior tiles.
+- `conv3x3` is im2col on the fly: `A[m][kk] = img[(m/w_out + kk/3) * w + (m%w_out + kk%3)]`, `B[kk][0] = kernel[kk]`, `K=9` padded to 16, `N=1` padded to 16. Output positions `m = 0..(h-2)*(w-2)`.
+- Stack scratch: skew staging uses fixed local arrays only (`[[i8; 16]; 16]` max); document stack usage. Never `alloc`.
+- `useful_macs` counts MACs, not ops: a 16×16×16 tile = 4096, not 8192.
+
+## 7. Verification & benchmarks
+
+- `tests/bit_exact.rs`: naive `i32` triple-loop reference; compare element-by-element for:
+  all-zero, identity, all-127, all-(-128), checkerboard ±127, mixed extremes, and ≥16 fixed-seed
+  xorshift cases; sizes 16³, 32³, and non-multiples (e.g. 17×19×23). Also array-level skew/deskew
+  test and `conv3x3` vs naive conv test. Deterministic seeds only; no dependencies.
+- `benches/workloads.rs` with `[[bench]] harness = false`; manual warmup + median of ≥5 runs via
+  `std::time::Instant`; `core::hint::black_box`. Prints the report table to stdout.
+- **Metrics:** `Effective GOPS = useful_macs * 2 / host_reference_seconds / 1e9` where the host
+  reference is a naive scalar `i32` kernel on the same inputs (release build);
+  `Utilization (%) = useful_macs / (total_cycles * 256) * 100`. Also report `Sim GOPS =
+  useful_macs * 2 / simulator_seconds / 1e9` for the state-machine execution itself.
+- **Scenario definitions** (report both compute and total cycles):
+  - **A** 16×16×16 dense: compute 47, total 63, useful 4,096, virtual 126 ns.
+  - **B** conv 3×3 valid on 64×64, N=1, K=9→16: 241 tiles, compute 11,327, loads 16 (one weight tile), total 11,343, useful 3,844×9 = 34,596 (padding excluded), virtual 22.686 µs.
+  - **C** 128×128×128: 512 tiles, compute 24,064, 64 loads = 1,024, total 25,088, useful 2,097,152, virtual 50.176 µs.
+- Report rows must show: Workload, Tiles, Compute Cycles, Total Cycles, Virtual NPU Time (µs),
+  Host Reference (µs), Simulator (µs), Effective GOPS, Sim GOPS, Utilization (%), Compute Util (%).
+
+## 8. Deliberate deviations from `concept.md` (approved by human)
+
+1. Compute is derived as 47 via the explicit `south_out` output-pin register. Reported
+   virtual times and total-cycle figures **include** weight load (one 16-tick tile load for
+   A/B, 64 loads for C); compute-only cycle figures are reported alongside them.
+2. `src/core.rs` → `src/mac.rs`.
+3. Per-core footprint is 8 bytes (not ~12); the grid is ~2 KiB. The "~12 bytes / ~3 KB" text is approximate.
+4. No saturation is reachable or implemented (spec's use of "saturation" is treated as "extreme values").
+5. Scenario B uses valid padding (62×62 output), which is what yields 241 tiles.
+6. Grayscale `u8 → i8` mapping is `p as i16 - 128`, applied by the caller/bench.

@@ -1,0 +1,19 @@
+[package]
+name = "lodolite"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT"
+description = "Deterministic #![no_std] virtual NPU: a 16x16 weight-stationary INT8 systolic array simulator"
+repository = "https://github.com/jarad/lodolite-livive-net"
+readme = "README.md"
+keywords = ["npu", "systolic", "simulation", "no_std", "int8"]
+categories = ["simulation", "embedded", "no-std"]
+
+[dependencies]
+
+[dev-dependencies]
+
+[[bench]]
+name = "workloads"
+harness = false
