@@ -339,8 +339,78 @@ M1 exit criteria:
 M1 does not implement batching, mesh, QK/AV on the array, or an expanded eval
 set.
 
-## 9. Immediate next action
+## 9. Milestone M1 result (accepted)
 
-Send the Q1–Q9 rulings to the scoping sub-agent session and authorise M1. The
-sub-agent must commit only its own new files, report the exact commands and
-results, and stop at the M1 exit criteria for PM review.
+Commit `417c633`, tag `tiny-m1`.
+
+- `benchmarks/tiny/` standalone crate builds and runs.
+- TNY2 validation: 381,808 bytes, D=96 L=4 H=4 HID=256; 365,664 int8 values,
+  3,169 scales.
+- Golden `TinyModel::step` and local CPU control both produce
+  `"The capital of France is Paris."` token-for-token.
+- Packing and `sa=1` raw i32 parity pass for 16³, 32³, 128³ and for
+  q/k/v/o `m×96×96`, f1 `m×256×96`, f2 `m×96×256`, logits `m×97×96`.
+- Shadowed cycle gates match Q9 exactly.
+- France with per-row activation quantization matches token-for-token.
+- M1 accelerator-only totals for France: load 109,182; compute 2,749,824;
+  total 2,859,006; 21,909,312 useful MACs; 5,718.012 virtual µs;
+  U-compute 3.11%, U-total 2.99%.
+- Root tests, Clippy, and existing benches pass.
+
+## 10. Milestone M2 — full-model end-to-end, batching, and tail profile
+
+Authorised scope:
+
+- Extend `benchmarks/tiny` from single-token M1 to full-model runs.
+- Implement **batched prefill per sequence** (`M = prompt_len`) for the linear
+  layers; attention remains per position on the host.
+- Implement **lockstep batched decode** across independent sequences
+  (`M = active sequences`) with independent KV caches and positions.
+- Keep attention, RMSNorm, softmax, ReLU, residual, embedding lookup and argmax
+  on the host.
+- Add `--scenarios <path>` with a minimal deterministic parser for the existing
+  `scenarios.json` question fields; do not copy the file into the repository.
+  Support `--batch 1|22|128` where 128 cycles the parsed scenarios.
+- Run the 22 scenarios and report token-for-token agreement with the CPU/golden
+  path; report first divergence if any.
+- Add a CPU-path tail profile splitting linear, attention, norm/softmax, and
+  other host time. The profile must not alter results.
+- Produce the two report tables from Q1: accelerator-only and host-measured.
+  Include prefill and decode separately, TTFT, tokens/s, cycles, virtual µs,
+  useful MACs, U-compute, U-total, token match, and host wall-clock.
+- For batch 128, deterministic virtual cycles are mandatory; host wall-clock may
+  be a single labelled run if a median would exceed the time budget.
+- No changes outside `benchmarks/tiny/` and docs.
+
+M2 exit criteria:
+
+1. CPU control path matches `TinyModel::step` for all 22 scenarios.
+2. Accelerated full model matches the CPU/golden path token-for-token on all 22
+   scenarios, or reports the first divergence and stops for PM review.
+3. Batched decode at batch 22 and 128 produces exactly the same tokens as
+   sequential decode for the same prompts.
+4. Batched prefill produces the same result as token-by-token prefill.
+5. Cycle counts for every linear shape and M match Q9; report exact tuples.
+6. The tail profile is reported and used to state an end-to-end Amdahl bound.
+7. Root tests, Clippy, and existing benches still pass.
+8. No model data, `scenarios.json`, or third-party evaluation data is committed.
+
+M2 does not implement mesh execution, on-array attention, QAT, per-block
+activation scales, a weight/KV memory model, or an expanded evaluation set.
+
+## 11. Deferred to M3+
+
+- Mesh data-parallel decode across independent sequences.
+- Tensor-parallel K-chain for latency.
+- QK/AV on the array (`HD=24 -> 32` padding) and/or `HD=16` retraining.
+- Per-16-block activation scales or QAT if accuracy requires it.
+- Expanded evaluation set from an MIT-compatible source.
+- Weight SRAM/DMA and KV-cache memory/bandwidth model.
+- Portability/vendoring decision for `tiny-core` and `TINY.BIN`.
+
+## 12. Immediate next action
+
+Bootstrap a fresh M2 sub-agent in interrogation mode. It must inspect
+`benchmarks/tiny`, `docs/TINY_BENCHMARK.md`, the existing `scenarios.json` and
+`ab.js` scoring, and return open questions before editing. PM will answer, then
+authorise M2 implementation and commit.

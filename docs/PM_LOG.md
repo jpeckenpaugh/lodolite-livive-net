@@ -25,3 +25,19 @@ This log is durable; do not rewrite history, append entries.
   parity and exact shadowed cycle gates for the Tiny linear shapes.
 - M1 does not include batching, mesh, attention-on-array, or expanded eval.
 - No human-in-the-loop blocker at this stage.
+
+## 2026-12-04 — M1 accepted, M2 scoped
+
+- M1 implemented in commit `417c633`, tagged `tiny-m1`.
+- Verified locally: France golden/CPU/accelerator all token-for-token; raw i32
+  parity and shadowed cycle gates pass; root tests, Clippy and all four benches
+  pass.
+- M1 accelerator-only France totals: 2,859,006 cycles, 5,718.012 virtual µs,
+  21,909,312 useful MACs, U-compute 3.11%, U-total 2.99%.
+- Important result: per-row activation quantization is sufficient for the
+  France scenario. No fallback needed at M1.
+- M2 scope accepted: full-model orchestration, batched prefill per sequence,
+  lockstep batched decode (22/128), scenario-file input, tail profiling, and the
+  two-domain report. Deferred: mesh, on-array attention, QAT, expanded eval,
+  memory model.
+- Next: fresh M2 interrogation.
