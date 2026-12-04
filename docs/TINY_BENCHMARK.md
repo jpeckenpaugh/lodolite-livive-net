@@ -398,6 +398,59 @@ M2 exit criteria:
 M2 does not implement mesh execution, on-array attention, QAT, per-block
 activation scales, a weight/KV memory model, or an expanded evaluation set.
 
+### 10.1 M2 interrogation rulings
+
+**Q1 — prefill boundary.** Prefill covers prompt tokens only (`M = prompt_len`).
+The EOS token is the first batched decode step; TTFT is prefill + that EOS step.
+Do not include EOS in the prefill matrices.
+
+**Q2 — batched-prefill numeric contract.** The CPU control path must be
+token-for-token identical to `TinyModel::step`. For the accelerator, token
+identity is the gate; if a numeric difference exists but tokens match, report
+max abs/rel error and continue. If tokens diverge, stop at the first mismatch
+and report.
+
+**Q3 — active-set semantics.** Compact finished sequences deterministically in
+ascending original-slot order each decode step. `M` is the live count. No
+padding and no masked dead slots. Useful MACs remain `m*n*k`.
+
+**Q4 — batch 128 mapping.** Slot `i` maps to scenario `i % 22` (5 full cycles +
+18 extra). Accuracy is credited per distinct scenario (22); token match and
+cycle totals are per slot (128). Any token divergence in any slot stops the run
+for PM review.
+
+**Q5 — scenarios and batch 1.** The minimal parser reads `id`, `question`,
+`expected`, and optional `category` from the `scenarios` array; it rejects
+missing required fields with a non-zero exit. `--batch 1` without
+`--scenarios` runs France; with `--scenarios` it runs scenario 0. `--batch 22`
+runs all scenarios in file order.
+
+**Q6 — failure handling.** A token divergence exits non-zero after printing the
+first mismatch and stops the run. CPU-vs-golden divergence is a hard error
+before any accelerator result is accepted. Print the report before exiting.
+
+**Q7 — measurement protocol.** Batch 1 and 22: one warmup plus five measured
+runs; batch 22 is one process with 22 independent sequences in lockstep, not 22
+separate processes. Batch 128: one labelled run unless a median fits the budget.
+Abort/reduce the run if a single measurement would exceed 10 minutes and label
+the reduction. Simulator wall time is included only in the host-measured table.
+Report TTFT, per-sequence tok/s and aggregate tok/s.
+
+**Q8 — tail profile.** Profile the CPU control path only, with tracing disabled.
+Use `Instant`, medians over the fixed scenario set, and include quantization /
+dequantization in "linear"; exclude one-time packing. Profiling on/off must not
+change outputs.
+
+**Q9 — report definitions.** Accelerator table: per-shape and aggregate rows;
+`virtual_us = total_cycles * 2 ns`; `U-compute = useful/(compute*256)`;
+`U-total = useful/(total*256)`. Host table: TTFT, tok/s, token match, accuracy;
+no virtual columns. Prefill and decode are separate row groups; never sum them
+into a virtual end-to-end figure.
+
+**Q10 — cycle assertions.** Assert the Q9 tuple for every observed `(m,n,k)`,
+including the dynamic shrinking `M` during lockstep decode. Useful MACs are
+`m*n*k` with no padding. Report per-table and aggregate tuples.
+
 ## 11. Deferred to M3+
 
 - Mesh data-parallel decode across independent sequences.

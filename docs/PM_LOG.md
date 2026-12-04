@@ -41,3 +41,16 @@ This log is durable; do not rewrite history, append entries.
   two-domain report. Deferred: mesh, on-array attention, QAT, expanded eval,
   memory model.
 - Next: fresh M2 interrogation.
+
+## 2026-12-04 — M2 interrogation and authorisation
+
+- Fresh M2 sub-agent (`ses_dbf9c02d0ffed1LqwSC059PQjL`) returned Q1–Q10 on
+  prefill/EOS, numeric contract, active-set compaction, batch-128 mapping,
+  scenario parsing, failure handling, measurement protocol, tail profiling,
+  report definitions, and dynamic-M cycle gates.
+- PM rulings recorded in `docs/TINY_BENCHMARK.md` §10.1.
+- Authorised M2: batched linear primitive, full-model CPU/golden control,
+  per-sequence batched prefill, lockstep batched decode with compaction,
+  scenario parser, CPU-path tail profile, and two-domain report.
+- M2 must stop and report on the first token divergence; no silent tolerance.
+- No human-in-the-loop blocker.
