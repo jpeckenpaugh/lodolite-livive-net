@@ -1,0 +1,25 @@
+[package]
+name = "lodolite-web"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Raw WASM bridge for the lodolite browser demo"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lodolite = { path = "../.." }
+tiny-benchmark = { path = "../../benchmarks/tiny" }
+# tiny-benchmark already depends on tiny-core; the bridge needs the parser types
+# to build ModelWeights and PackedModel directly.
+tiny-core = { path = "../../../xbox-hv/tiny-rs/tiny-core" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

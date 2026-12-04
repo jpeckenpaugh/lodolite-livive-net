@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://tiny.livive.net; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+  />
+  <title>lodolite · deterministic NPU simulator</title>
+  <meta
+    name="description"
+    content="Run the lodolite cycle-accurate INT8 systolic-array simulator and Tiny 2.1 in the browser via raw WebAssembly."
+  />
+  <link rel="stylesheet" href="web/lodolite.css" />
+  <link rel="icon" type="image/svg+xml" href="web/favicon.svg" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <strong>lodolite</strong>
+      <span class="sep">/</span>
+      <span class="muted">deterministic NPU simulator</span>
+    </div>
+    <nav aria-label="Project links">
+      <a href="https://github.com/jarad/lodolite-livive-net">source</a>
+      <a href="https://github.com/jarad/lodolite-livive-net/blob/main/docs/DECISIONS.md">decisions</a>
+      <a href="https://tiny.livive.net/">tiny 2.1</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="intro">
+      <div>
+        <h1>Cycle-accurate INT8, in your browser.</h1>
+        <p>
+          A 16 × 16 weight-stationary systolic array simulated as a strict
+          two-phase state machine. Every cycle, wavefront and partial sum is
+          deterministic. The Tiny 2.1 linear layers run on the virtual TPU;
+          attention, RMSNorm, softmax and argmax stay on the host.
+        </p>
+      </div>
+      <div class="badges" aria-label="Status">
+        <span class="pill" id="wasm-status">wasm: loading</span>
+        <span class="pill" id="model-status">model: waiting</span>
+        <span class="pill" id="build-status">build: —</span>
+      </div>
+    </section>
+
+    <section class="panel tiny-panel" aria-labelledby="tiny-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="tiny-title">Tiny 2.1 prompt runner</h2>
+          <p class="sub">
+            One character per step. Linear layers: <code>gemm_i8_shadowed</code>
+            on lodolite. Model and scenarios are fetched from
+            <code>tiny.livive.net</code>; nothing is committed here.
+          </p>
+        </div>
+        <div class="head-actions">
+          <input id="model-file" type="file" accept=".bin,.BIN,application/octet-stream" hidden />
+          <button id="choose-model" type="button" class="ghost">Load local TINY.BIN</button>
+        </div>
+      </div>
+
+      <div class="notice" id="model-error" hidden></div>
+
+      <div class="controls">
+        <label class="field grow">
+          <span>scenario</span>
+          <select id="scenario" disabled>
+            <option>loading scenarios…</option>
+          </select>
+        </label>
+        <label class="field grow2">
+          <span>prompt <em>editable, 96-byte cap</em></span>
+          <input id="prompt" type="text" maxlength="96" spellcheck="false" value="What is the capital of France?" />
+        </label>
+        <div class="buttons">
+          <button id="run" class="primary" type="button" disabled>Run</button>
+          <button id="stop" type="button" disabled>Stop</button>
+          <button id="reset" type="button" class="ghost">Reset</button>
+        </div>
+      </div>
+
+      <div class="progress-row" aria-live="polite">
+        <span id="run-state" class="state idle">idle</span>
+        <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <i id="progress-bar"></i>
+        </div>
+        <span id="progress-label" class="muted">waiting for wasm</span>
+      </div>
+
+      <div class="answer-wrap">
+        <pre id="answer" class="answer">The answer will stream here.</pre>
+      </div>
+
+      <div class="metric-groups">
+        <div class="metric-group virtual">
+          <div class="group-head">
+            <h3>Virtual / deterministic</h3>
+            <span class="tag">exact cycles</span>
+          </div>
+          <div class="metric-grid">
+            <div class="metric"><span>generated</span><b id="t-tokens">—</b></div>
+            <div class="metric"><span>load cycles</span><b id="t-load">—</b></div>
+            <div class="metric"><span>compute cycles</span><b id="t-compute">—</b></div>
+            <div class="metric"><span>total cycles</span><b id="t-total">—</b></div>
+            <div class="metric"><span>virtual time</span><b id="t-vus">—</b></div>
+            <div class="metric"><span>useful MACs</span><b id="t-macs">—</b></div>
+            <div class="metric"><span>U-compute</span><b id="t-ucomp">—</b></div>
+            <div class="metric"><span>U-total</span><b id="t-utotal">—</b></div>
+          </div>
+          <p class="fine" id="t-check">France reference: 2,859,006 cycles · 5,718.012 µs · 21,909,312 MACs · 3.11% / 2.99%.</p>
+        </div>
+
+        <div class="metric-group host">
+          <div class="group-head">
+            <h3>Host / noisy wall-clock</h3>
+            <span class="tag warn">not virtual</span>
+          </div>
+          <div class="metric-grid">
+            <div class="metric"><span>total wall</span><b id="t-wall">—</b></div>
+            <div class="metric"><span>first token</span><b id="t-ttft">—</b></div>
+            <div class="metric"><span>decode wall</span><b id="t-decode">—</b></div>
+            <div class="metric"><span>tokens / s</span><b id="t-tps">—</b></div>
+          </div>
+          <p class="fine">
+            Measured with <code>performance.now()</code> around WASM calls,
+            simulator included. Never added to virtual time.
+          </p>
+        </div>
+      </div>
+
+      <p class="fine reference">
+        Static M2 reference (not run by this panel): batch 1 prefill 83,688 +
+        decode 1,475,616 cycles; batch 22 prefill 1,704,048 + decode 1,863,696.
+        This panel intentionally reports the M1 token-by-token France total.
+      </p>
+    </section>
+
+    <section class="panel bench-panel" aria-labelledby="bench-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="bench-title">Array microbenchmarks</h2>
+          <p class="sub">
+            Required rows use <code>gemm_i8_shadowed</code> and tiled
+            <code>conv3x3</code>. Comparison rows use the tiled/streamed
+            schedulers. Fixed seeded inputs, deterministic checksum.
+          </p>
+        </div>
+        <div class="head-actions">
+          <label class="toggle"><input id="bench-compare" type="checkbox" /> comparison rows</label>
+          <button id="bench-run" class="primary" type="button" disabled>Run benches</button>
+        </div>
+      </div>
+
+      <p class="fine" id="bench-note">
+        Host wall time is the median of five runs after one warm-up. Cycles,
+        virtual time and utilization are deterministic.
+      </p>
+
+      <div class="table-wrap">
+        <table class="bench">
+          <thead>
+            <tr>
+              <th scope="col">workload</th>
+              <th scope="col">scheduler</th>
+              <th scope="col" class="num">load</th>
+              <th scope="col" class="num">compute</th>
+              <th scope="col" class="num">total</th>
+              <th scope="col" class="num">virtual</th>
+              <th scope="col" class="num">useful MACs</th>
+              <th scope="col" class="num">U-comp</th>
+              <th scope="col" class="num">U-total</th>
+              <th scope="col" class="num">host median</th>
+              <th scope="col">check</th>
+            </tr>
+          </thead>
+          <tbody id="bench-body">
+            <tr><td colspan="11" class="empty">Run the benches to populate this table.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel method" aria-labelledby="method-title">
+      <h2 id="method-title">Method and provenance</h2>
+      <div class="method-grid">
+        <div>
+          <h3>Deterministic virtual domain</h3>
+          <p>
+            Cycles are exact simulator counts. <code>virtual µs = cycles × 2 ns</code>.
+            <code>U-compute = useful MACs / (compute cycles × 256)</code> and
+            <code>U-total = useful MACs / (total cycles × 256)</code>.
+          </p>
+        </div>
+        <div>
+          <h3>Host domain</h3>
+          <p>
+            Browser wall-clock measures the JavaScript + WASM process, including
+            the cycle simulator. It is noisy and not comparable to virtual time.
+            Treat tokens/s as a host observation, not a hardware claim.
+          </p>
+        </div>
+        <div>
+          <h3>Data and licence</h3>
+          <p>
+            <code>TINY.BIN</code> and <code>scenarios.json</code> are fetched
+            from <a href="https://tiny.livive.net/">tiny.livive.net</a> at runtime
+            and are not committed to this repository. The Tiny 2.1 model data
+            carries its own ODbL / CC BY-SA terms; see the
+            <a href="https://github.com/jarad/tiny-rs-livive-net">Tiny source</a>.
+            lodolite code is MIT.
+          </p>
+        </div>
+        <div>
+          <h3>Fallback</h3>
+          <p>
+            If the cross-origin model fetch fails, use
+            <strong>Load local TINY.BIN</strong>. The file is read locally and
+            never uploaded. If scenarios fail, the page keeps the built-in
+            France prompt and allows free-text editing.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="log-wrap" aria-labelledby="log-title">
+      <div class="log-head">
+        <h2 id="log-title">Log</h2>
+        <button id="clear-log" type="button" class="ghost small">clear</button>
+      </div>
+      <pre id="log" class="log"></pre>
+    </section>
+  </main>
+
+  <footer>
+    <span>lodolite · MIT</span>
+    <span class="muted">raw wasm32-unknown-unknown · no wasm-bindgen</span>
+  </footer>
+
+  <script src="web/lodolite.js"></script>
+</body>
+</html>
