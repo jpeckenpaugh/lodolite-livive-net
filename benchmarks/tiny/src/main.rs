@@ -163,8 +163,12 @@ fn run() -> Result<(), String> {
     println!();
     report::print_cycle_assertions(&pair.metrics);
     println!(
-        "  accelerator-vs-CPU logits when tokens match: max_abs={:.6e}, max_rel={:.6e}",
-        pair.max_abs, pair.max_rel
+        "  accelerator-vs-CPU logits when tokens match: max_abs={:.6e}, rel_l2={:.6e}",
+        pair.max_abs, pair.rel_l2
+    );
+    println!(
+        "  diagnostic (sensitive to near-zero values): max_rel={:.6e}",
+        pair.max_rel
     );
 
     if let Some(divergence) = &pair.divergence {
@@ -179,12 +183,16 @@ fn run() -> Result<(), String> {
             divergence.m
         );
         println!(
-            "  expected token {:?} ({}), got {:?} ({}); score max_abs={:.6e}, max_rel={:.6e}",
+            "  expected token {:?} ({}), got {:?} ({}); score max_abs={:.6e}, rel_l2={:.6e}",
             token_char(divergence.expected_token),
             divergence.expected_token,
             token_char(divergence.actual_token),
             divergence.actual_token,
             divergence.max_abs,
+            divergence.rel_l2
+        );
+        println!(
+            "  diagnostic (sensitive to near-zero values): max_rel={:.6e}",
             divergence.max_rel
         );
         let total_s = started.elapsed().as_secs_f64();

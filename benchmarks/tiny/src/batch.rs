@@ -671,6 +671,7 @@ pub struct PairResult {
     pub m_history: Vec<usize>,
     pub max_abs: f32,
     pub max_rel: f32,
+    pub rel_l2: f32,
     pub truncated: bool,
 }
 
@@ -684,6 +685,7 @@ pub struct Divergence {
     pub actual_token: usize,
     pub max_abs: f32,
     pub max_rel: f32,
+    pub rel_l2: f32,
     pub m: usize,
 }
 
@@ -804,6 +806,7 @@ pub fn run_pair(
     let mut m_history = Vec::new();
     let mut max_abs = 0.0_f32;
     let mut max_rel = 0.0_f32;
+    let mut rel_l2 = 0.0_f32;
     let mut truncated = false;
     let mut divergence = None;
     let mut records = Vec::new();
@@ -863,12 +866,15 @@ pub fn run_pair(
         )?;
 
         for row in 0..m {
-            let (abs, rel) = score_error(&cpu_scores[row], &acc_scores[row]);
+            let (abs, rel, l2) = score_error(&cpu_scores[row], &acc_scores[row]);
             if abs > max_abs {
                 max_abs = abs;
             }
             if rel > max_rel {
                 max_rel = rel;
+            }
+            if l2 > rel_l2 {
+                rel_l2 = l2;
             }
             let expected = argmax(&cpu_scores[row]);
             let actual = argmax(&acc_scores[row]);
@@ -884,6 +890,7 @@ pub fn run_pair(
                     actual_token: actual,
                     max_abs: abs,
                     max_rel: rel,
+                    rel_l2: l2,
                     m,
                 });
                 break 'outer;
@@ -917,15 +924,19 @@ pub fn run_pair(
         m_history,
         max_abs,
         max_rel,
+        rel_l2,
         truncated,
     })
 }
 
-fn score_error(a: &[f32; VOCAB], b: &[f32; VOCAB]) -> (f32, f32) {
+fn score_error(a: &[f32; VOCAB], b: &[f32; VOCAB]) -> (f32, f32, f32) {
     let mut max_abs = 0.0_f32;
     let mut max_rel = 0.0_f32;
+    let mut sum_sq_diff = 0.0_f64;
+    let mut sum_sq_ref = 0.0_f64;
     for i in 0..VOCAB {
-        let d = (a[i] - b[i]).abs();
+        let diff = a[i] - b[i];
+        let d = diff.abs();
         if d > max_abs {
             max_abs = d;
         }
@@ -934,8 +945,12 @@ fn score_error(a: &[f32; VOCAB], b: &[f32; VOCAB]) -> (f32, f32) {
         if rel > max_rel {
             max_rel = rel;
         }
+        sum_sq_diff += (diff as f64) * (diff as f64);
+        sum_sq_ref += (a[i] as f64) * (a[i] as f64);
     }
-    (max_abs, max_rel)
+    let safe_denom = sum_sq_ref.max(1e-12);
+    let rel_l2 = (sum_sq_diff / safe_denom).sqrt() as f32;
+    (max_abs, max_rel, rel_l2)
 }
 
 /// CPU-only run used by the tail profile.
@@ -1017,8 +1032,21 @@ mod tests {
     #[test]
     fn scoring_error_is_zero_for_identical_scores() {
         let a = [0.5_f32; VOCAB];
-        let (abs, rel) = score_error(&a, &a);
+        let (abs, rel, rel_l2) = score_error(&a, &a);
         assert_eq!(abs, 0.0);
         assert_eq!(rel, 0.0);
+        assert_eq!(rel_l2, 0.0);
+    }
+
+    #[test]
+    fn rel_l2_is_finite_for_near_zero_reference() {
+        let a = [1e-30_f32; VOCAB];
+        let mut b = [0.0_f32; VOCAB];
+        b[0] = 1e-30;
+        let (abs, _rel, rel_l2) = score_error(&a, &b);
+        assert!(abs.is_finite());
+        assert!(rel_l2.is_finite());
+        assert!(rel_l2 >= 0.0);
+        assert_eq!(score_error(&a, &a).2, 0.0);
     }
 }
