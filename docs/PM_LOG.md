@@ -94,3 +94,16 @@ This log is durable; do not rewrite history, append entries.
   metrics, commit compiled WASM, verify live deployment.
 - No human-in-the-loop blocker. Next: two fresh interrogation cycles (eval and
   web demo), then implementation.
+
+## 2026-12-04 — M3 interrogation and authorisation
+
+- Expanded-eval sub-agent (`ses_dbf7e25deffe4V753TaSPyBbvE`) returned Q1–Q10 on
+  chunking, token match, accuracy normalizer, output, budget, parsing, labels,
+  CLI, golden control, and edge cases.
+- Web-demo sub-agent (`ses_dbf7e25ddffes0VVIOzEvGtOUf`) returned Q1–Q10 on WASM
+  ABI, data loading, streaming, metrics, benches, design, deployment,
+  reproducibility, performance, and security.
+- Rulings appended to `docs/M3_EXPANDED_EVAL.md` §6 and `docs/WEB_DEMO.md` §4.
+- Authorised both streams. M3a owns `benchmarks/tiny/`; M3b owns `index.html`,
+  `web/`, `.nojekyll`, root `.gitignore`. Docs remain PM-owned.
+- No human blocker. Deploy step will push main and verify the live URL.

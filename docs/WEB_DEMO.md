@@ -113,3 +113,58 @@ rebuilds. Verify the live URL after push.
 | WASM binary drifts from source | `web/build.sh` and a committed size/checksum note in `web/README.md` |
 | Model licence | fetch from upstream; do not commit `TINY.BIN` |
 | Misleading browser tok/s | label host measurement; keep virtual cycles separate |
+
+## 4. Interrogation rulings (2026-12-04)
+
+**Q1 — ABI.** Use static exported buffers with `*_ptr`/`*_cap` for model and
+prompt, plus output and stats pointers. No `alloc`/`dealloc` ABI. Return stats as
+a fixed `f64` array and errors as a pointer/length or numeric code. JS must
+recreate typed-array views after any call that may grow memory.
+
+**Q2 — data loading.** Fetch the two absolute `tiny.livive.net` URLs. Model
+failure shows a clear error and a local file-input fallback. Scenario failure
+falls back to the built-in France prompt and free-text editing, with a warning;
+an optional scenarios file input is allowed but not required.
+
+**Q3 — streaming.** `begin` validates/resets and copies the prompt; `next`
+performs exactly one model step, including prompt steps, so the UI repaints
+between steps. Stop means JS stops calling `next`; no mid-call abort. Prompt cap
+is 96 bytes.
+
+**Q4 — live France metric.** Display the token-by-token M1 totals:
+2,859,006 total cycles, 5,718.012 virtual µs, 21,909,312 useful MACs,
+U-compute 3.11%, U-total 2.99%. Show prefill/decode as one streaming aggregate;
+the batched M2 numbers may appear only as static reference text.
+
+**Q5 — benches.** Required rows: shadowed GEMM 16³/32³/128³ and tiled
+`conv3x3` 64×64. Optional comparison rows: tiled/streamed GEMM and streamed
+conv. No mesh. Fixed seeded synthetic inputs with a checksum. Host wall time is
+a median of five after one warm-up for benches; France streams per-token and
+total wall time.
+
+**Q6 — design.** Dark monospace, distinct lodolite palette, responsive,
+accessible. No chart library; tables and CSS bars only.
+
+**Q7 — deployment.** Add root `.nojekyll`; assume Pages deploys from `main` root.
+Commit the WASM and its lockfile. Keep `CNAME` unchanged.
+
+**Q8 — build portability.** Documented sibling paths are acceptable. Record
+`rustc`/`wasm-opt` versions, size, and SHA-256 in `web/README.md`.
+`build.sh --check` enforces byte/hash equality on the pinned toolchain;
+elsewhere behavioral agreement is acceptable.
+
+**Q9 — performance.** Main thread, no Web Worker. Targets: WASM ≤ 500 KB,
+load ≤ 2 s, France run ≤ 10 s, memory ≤ 64 MB. Use the existing
+`benchmarks/tiny` API first; do not edit it. If France exceeds 10 s, stop and
+report for PM approval of a trace-free entry point. Never call `Instant` inside
+WASM; all wall time is measured in JS.
+
+**Q10 — security.** Add a meta CSP limiting scripts to self and WASM eval,
+connections to self and `https://tiny.livive.net`; no storage, telemetry, CDN,
+or fonts. File input is local-only. Validate model size/magic/dimensions before
+parsing; show errors, never trap.
+
+## 5. File ownership
+
+M3b owns `index.html`, `web/`, `.nojekyll`, and root `.gitignore` changes. It
+must not edit `benchmarks/tiny/`, `src/`, `tests/`, or `docs/`.

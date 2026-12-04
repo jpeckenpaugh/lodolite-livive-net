@@ -65,3 +65,50 @@ cargo run --release -- \
 The facts are training data, not a held-out benchmark. The result should be
 labeled **training-set accuracy**, not generalisation accuracy. A held-out set
 would require new generated paraphrases and is out of scope for M3.
+
+## 6. Interrogation rulings (2026-12-04)
+
+**Q1 — chunking.** Add `--eval-chunk N`, default `32`, independent of
+`--batch`. It bounds concurrent cases/KV caches, not total tokens. Reject
+`--batch` in eval mode.
+
+**Q2 — token match.** Use `batch::run_pair` for every chunk so accelerator output
+is compared token-for-token with the CPU control path for every case. No
+sampling by default. An optional `--eval-token-sample N` may be added only if a
+run proves too slow, and must be labelled.
+
+**Q3 — accuracy.** Headline is `scenarios::is_correct`; also print strict
+normalized exact equality as a secondary diagnostic. Do not hide the prefix
+semantics.
+
+**Q4 — output.** Print a separate `M3 expanded eval` block with per-category
+rows and an aggregate. Console only; no JSON/CSV. Include corpus paths, file and
+case counts, chunk size, correct/N, accuracy, token-match count, generated
+tokens, and an accelerator cycle summary.
+
+**Q5 — performance.** Default is the full MIT corpus (`--eval-dir`); provide
+`--eval-limit N` for smoke runs. Print per-chunk progress. Use a documented
+10-minute total budget; if exceeded, print a clearly labelled partial result and
+exit non-zero. Do not silently truncate.
+
+**Q6 — malformed lines.** First malformed line aborts with
+`<path>:<line>: <reason>`. Require exactly one `=>`; trim; reject empty
+question/answer variants; skip blank lines and lines whose first non-space
+character is `#`; accept CRLF; keep duplicate question variants.
+
+**Q7 — labels.** Category is the `.txt` file stem. Case ID is
+`<file>:<line>:q<variant>`; report per-category counts and accuracy.
+
+**Q8 — CLI.** `--eval-dir` and `--eval-file` are mutually exclusive with each
+other and with `--scenarios`; `--eval-file` is a single path. `--eval-dir` reads
+direct `.txt` children only (case-insensitive extension), non-recursively;
+ignore `.tsv` and other formats.
+
+**Q9 — golden control.** Run `reference::golden_prompt` on the first
+`--eval-golden-sample` cases (default 22); a CPU-vs-golden mismatch is a hard
+error before accuracy is reported. Use CPU control for the token-match
+comparison on all cases.
+
+**Q10 — edge cases.** Empty/unreadable/non-UTF8 corpus, missing path, and
+questions longer than `CTX` are hard errors with path/line context.
+`--eval-limit N` supports smoke runs.
