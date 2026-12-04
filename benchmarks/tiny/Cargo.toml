@@ -1,0 +1,15 @@
+[package]
+name = "tiny-benchmark"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Tiny 2.1 end-to-end benchmark for the lodolite virtual NPU"
+
+# Keep this package independent of the repository root. The root lodolite
+# package has no workspace, and this crate must not alter its dependency graph.
+[workspace]
+
+[dependencies]
+lodolite = { path = "../.." }
+tiny-core = { path = "../../../xbox-hv/tiny-rs/tiny-core" }
+libm = "0.2"
