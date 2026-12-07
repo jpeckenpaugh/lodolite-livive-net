@@ -1,0 +1,3 @@
+[submodule "lodalite-sql-livive-net"]
+	path = lodalite-sql-livive-net
+	url = git@github.com:jpeckenpaugh/lodalite-sql-livive-net.git
