@@ -1,0 +1,6 @@
+[project]
+name = "lodolite-web"
+version = "0.1.0"
+description = "Static web server wrapper for Lodolite"
+requires-python = ">=3.12"
+dependencies = []
