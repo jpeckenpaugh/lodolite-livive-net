@@ -1,7 +1,7 @@
 # Statement of Work: Scaling Array Dimensions & Sub-INT8 Quantization
 
 **Repository:** `lodolite-livive-net`  
-**Status:** Implemented — verified locally, pending commit  
+**Status:** Accepted — committed (`49f3e1a`) and deployed  
 
 ## 1. Objective
 Extend `lodolite-livive-net` from a fixed `16 × 16` `INT8` systolic array simulator to support:
@@ -61,4 +61,6 @@ All criteria met on the working tree:
 - The browser demo exposes array-size and precision selectors plus a scaled
   single-tile run wired to the new WASM ABI.
 
-Remaining: commit and a human browser pass. No known blockers.
+Committed as `49f3e1a` and pushed to `main`. GitHub Pages serves the new
+scaled controls; the live WASM matches the committed artifact
+(SHA-256 `7796a027…b1e924`). Remaining: a human browser pass. No known blockers.

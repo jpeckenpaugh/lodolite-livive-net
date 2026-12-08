@@ -157,3 +157,15 @@ This log is durable; do not rewrite history, append entries.
   tuples.
 - State: committed as the v3 scaling milestone; live deployment verification
   follows. No known blockers.
+
+## 2026-12-08 — v3 committed and live
+
+- Committed as `49f3e1a` (`feat: scale array dimensions and add INT2–INT16
+  precision modes`) and pushed to `main`.
+- GitHub Pages rebuilt. Verified <https://lodolite.livive.net/> serves the new
+  array-size/precision/scaled-tile controls.
+- Live `web/lodolite_web.wasm` SHA-256
+  `7796a027e83aeea07082ad04061a5a5b742f14a8c3dbd9de768c811c79b1e924`
+  matches the committed artifact; `web/build.sh --check` remains byte-identical.
+- No known blockers; a human browser pass of the new scaled controls is the only
+  remaining check.
