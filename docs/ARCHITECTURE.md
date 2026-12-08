@@ -332,8 +332,8 @@ non-default dimensions; `docs/DECISIONS.md` §12 is the authoritative contract.
 WebAssembly (`web/`). The Tiny 2.1 panel streams a prompt/answer with the linear
 layers on `lodolite`; the microbenchmark panel runs shadowed GEMM and tiled
 convolution live, and the scaled panel runs a single load/compute tile at a
-selectable array size (4–64) and precision (INT2–INT16). Model and scenario data are fetched from
-`tiny.livive.net` at runtime and are not committed. Virtual cycles are shown
+selectable array size (4–64) and precision (INT2–INT16). Model and scenario data
+are bundled under `web/data/` and served same-origin. Virtual cycles are shown
 separately from noisy browser wall-clock. Build with `web/build.sh`; see
 `docs/WEB_DEMO.md`.
 

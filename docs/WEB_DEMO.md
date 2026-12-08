@@ -40,17 +40,18 @@ The WASM crate may depend on:
 These are build-time dependencies only. The compiled `.wasm` is committed so
 GitHub Pages needs no build.
 
-### W3 — Model and scenario data are external
+### W3 — Model and scenario data (bundled locally since 2026-12-08)
 
-`TINY.BIN` and `scenarios.json` are **not committed**. The page fetches them at
-runtime from:
+`TINY.BIN` and `scenarios.json` are committed under `web/data/` and fetched
+same-origin from:
 
-- `https://tiny.livive.net/dos/TINY.BIN`
-- `https://tiny.livive.net/scenarios.json`
+- `web/data/TINY.BIN`
+- `web/data/scenarios.json`
 
-The Tiny site has been verified to send `access-control-allow-origin: *`.
-Provide a local file input fallback for the model if the fetch fails. The page
-must show a clear licence/source note.
+This makes the demo reproducible offline and removes the cross-origin
+dependency on `tiny.livive.net`. The Tiny 2.1 model data keeps its own ODbL /
+CC BY-SA terms. Provide a local file input fallback for the model if the
+same-origin fetch fails. The page must show a clear licence/source note.
 
 ### W4 — Demo behaviour
 

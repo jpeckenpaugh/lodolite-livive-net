@@ -54,8 +54,8 @@
           <h2 id="tiny-title">Tiny 2.1 prompt runner</h2>
           <p class="sub">
             One character per step. Linear layers: <code>gemm_i8_shadowed</code>
-            on lodolite. Model and scenarios are fetched from
-            <code>tiny.livive.net</code>; nothing is committed here.
+            on lodolite. The model and scenarios are bundled under
+            <code>web/data/</code> and served from this site.
           </p>
         </div>
         <div class="head-actions">
@@ -238,9 +238,9 @@
         <div>
           <h3>Data and licence</h3>
           <p>
-            <code>TINY.BIN</code> and <code>scenarios.json</code> are fetched
-            from <a href="https://tiny.livive.net/">tiny.livive.net</a> at runtime
-            and are not committed to this repository. The Tiny 2.1 model data
+            <code>TINY.BIN</code> and <code>scenarios.json</code> are bundled
+            under <code>web/data/</code> and served from this site, so the demo
+            works offline with no third-party request. The Tiny 2.1 model data
             carries its own ODbL / CC BY-SA terms; see the
             <a href="https://github.com/jpeckenpaugh/tiny-rs-livive-net">Tiny source</a>.
             lodolite code is MIT.
@@ -249,7 +249,7 @@
         <div>
           <h3>Fallback</h3>
           <p>
-            If the cross-origin model fetch fails, use
+            If the bundled model fetch fails, use
             <strong>Load local TINY.BIN</strong>. The file is read locally and
             never uploaded. If scenarios fail, the page keeps the built-in
             France prompt and allows free-text editing.

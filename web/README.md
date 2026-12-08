@@ -3,9 +3,9 @@
 Static page: root `index.html` plus `web/lodolite.css`, `web/lodolite.js`, and
 the committed raw WASM `web/lodolite_web.wasm`.
 
-The page has no build step at request time and no npm dependency. It fetches
-`TINY.BIN` and `scenarios.json` from `https://tiny.livive.net/` at runtime; the
-model and scenario data are not committed.
+The page has no build step at request time and no npm dependency. `TINY.BIN`
+and `scenarios.json` are bundled under `web/data/` and fetched same-origin, so
+the demo works offline.
 
 ## Build
 
@@ -100,6 +100,6 @@ Optional comparisons: tiled GEMM 32³ `64/376/440/32,768`, streamed GEMM 32³
 
 ## Data and licence
 
-`TINY.BIN` and `scenarios.json` are fetched from upstream and are never
-committed. The Tiny 2.1 model data carries its own ODbL / CC BY-SA terms; see
+`TINY.BIN` and `scenarios.json` are committed under `web/data/` for offline
+reproducibility. The Tiny 2.1 model data carries its own ODbL / CC BY-SA terms; see
 <https://github.com/jpeckenpaugh/tiny-rs-livive-net>. lodolite code is MIT.

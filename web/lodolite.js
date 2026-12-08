@@ -1,8 +1,8 @@
 "use strict";
 
 (() => {
-  const MODEL_URL = "./data/TINY.BIN";
-  const SCENARIOS_URL = "./data/scenarios.json";
+  const MODEL_URL = "web/data/TINY.BIN";
+  const SCENARIOS_URL = "web/data/scenarios.json";
   const WASM_URL = "web/lodolite_web.wasm";
   const MODEL_BYTES = 381808;
   const PROMPT_CAP = 96;
