@@ -88,7 +88,7 @@
       `${dim} × ${dim} ${name} edge cube: load ${fmtInt(st[0])} · compute ${fmtInt(st[1])}`
       + ` · total ${fmtInt(st[2])} cycles (${fmtUsFromCycles(st[2])})`
       + ` · useful ${fmtInt(st[3])} MACs · packed weights ${fmtInt(weightBytes)} B`
-      + ` · U-compute ${st[6].toFixed(2)}% · U-total ${st[7].toFixed(2)}%`;
+      + ` · U-compute ${st[7].toFixed(2)}% · U-total ${st[6].toFixed(2)}%`;
     log(`scaled ${dim}x${dim} ${name}: ${fmtInt(st[2])} cycles, ${fmtInt(weightBytes)} weight bytes`);
   }
 
