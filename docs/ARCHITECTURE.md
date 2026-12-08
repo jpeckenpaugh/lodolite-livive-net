@@ -1,9 +1,11 @@
 # lodolite-livive-net
 
-Deterministic, zero-allocation (`#![no_std]`) Rust simulation of a 256-core
-(16 × 16) weight-stationary systolic NPU clocked at 500 MHz (0.256 TOPS). Built
-as a transparent, cycle-accurate state machine to inspect INT8 wavefronts,
-pipeline utilization, and quantization behavior.
+Deterministic, zero-allocation (`#![no_std]`) Rust simulation of a
+weight-stationary systolic NPU clocked at 500 MHz. The default configuration is
+a 256-core (16 × 16) INT8 array (0.256 TOPS); v3 generalizes the edge length to
+`4, 8, 16, 32, 64` and the arithmetic to INT2, Ternary, INT4, INT8, and INT16.
+Built as a transparent, cycle-accurate state machine to inspect integer
+wavefronts, pipeline utilization, and quantization behavior.
 
 The crate has **zero dependencies**, forbids `unsafe`, and every clock edge is a
 pure state transition. Integration tests and benchmarks are separate crates and
@@ -114,6 +116,11 @@ accumulator.
   not 8192).
 
 ### Schedulers
+
+> The v1–v2c sections below describe the **default 16 × 16 INT8** configuration.
+> Their 16/31/47/63-tick figures are the `DIM = 16` special case of the v3
+> formulas in “v3 — Scalable dimensions and precisions”; 256 in a utilization
+> denominator means `DIM × DIM`.
 
 `src/scheduler.rs` provides two allocation-free drivers over caller-owned
 buffers:

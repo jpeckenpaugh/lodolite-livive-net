@@ -1,4 +1,13 @@
-# Concept: `lodolite` — Deterministic `#![no_std]` Virtual NPU (`16 × 16` Systolic Array)
+# Concept: `lodolite` — Deterministic `#![no_std]` Virtual NPU (16 × 16 INT8 baseline, v3 scalable)
+
+> **Status (2026-12-08):** This document is the original v1–v2c design record.
+> v3 now supports array edges of 4, 8, 16, 32, and 64 and INT2, Ternary, INT4,
+> INT8, and INT16 arithmetic. The authoritative contract is
+> [`DECISIONS.md`](DECISIONS.md) §12 and the current architecture is
+> [`ARCHITECTURE.md`](ARCHITECTURE.md). Where this document conflicts with the
+> implementation — notably the snapshot-based `step()` description and the
+> 12-byte/core footprint estimate — the implementation and `DECISIONS.md` win.
+> Revision 02 at the end summarizes the v3 extension.
 
 > *Like holding a polished garden quartz sphere up to the light to examine the 3D crystalline structures suspended inside: `lodolite` turns an opaque hardware neural accelerator into a transparent, deterministic state machine where every register, wire, and diagonal wavefront is inspectable on every clock tick.*
 
@@ -7,25 +16,25 @@
 ## 1. Objective & Scope
 Build **`lodolite`**, a cycle-accurate, bit-exact, zero-allocation (`#![no_std]`) Rust simulation of a minimal, low-power Neural Processing Unit (NPU) accelerator.
 
-The target virtual silicon specification is a **256-core (`16 × 16`) weight-stationary systolic array** clocked virtually at **500 MHz** (**0.256 TOPS / 256 GOPS** at `INT8`). Rather than acting as an opaque black-box matrix library, `lodolite` models physical synchronous hardware logic as a pure Finite State Machine (FSM) to inspect `INT8` wavefront propagation, pipeline bubbles, weight-stationary amortization, and quantization overflow behavior—and to benchmark virtual hardware performance against host execution (e.g., Apple Silicon M4).
+The original target virtual silicon specification was a **256-core (`16 × 16`) weight-stationary systolic array** clocked virtually at **500 MHz** (**0.256 TOPS / 256 GOPS** at `INT8`). That remains the default configuration, but v3 parameterizes the edge length (`4, 8, 16, 32, 64`) and the integer precision (INT2/Ternary/INT4/INT8/INT16), so the same state machine can model smaller and larger arrays with different element/accumulator widths. Rather than acting as an opaque black-box matrix library, `lodolite` models physical synchronous hardware logic as a pure Finite State Machine (FSM) to inspect integer wavefront propagation, pipeline bubbles, weight-stationary amortization, and quantization overflow behavior—and to benchmark virtual hardware performance against host execution (e.g., Apple Silicon M4).
 
 ---
 
 ## 2. Core Architectural Principles
 * **Deterministic Synchronous State Machine:** Every Processing Element (`MacCore`) is a pure, deterministic FSM (`Copy + Clone + Default`). Zero heap allocation (`alloc`), zero OS dependencies, zero `unsafe` code (`#[forbid(unsafe_code)]`), and no per-core control branching.
-* **Strict Two-Phase Clock Step:** To mirror physical edge-triggered flip-flops and prevent data teleportation across wires within a single loop iteration, every global `step()` enforces two distinct phases:
-  1. **Combinational Read Phase:** Snapshot the current output latches (`act_latch`, `psum_latch`) across all 256 cores.
-  2. **Synchronous Clock Edge:** Mutate all 256 cores simultaneously using only the snapshotted outputs from their West (`c - 1`) and North (`r - 1`) neighbors (or array boundary edges).
+* **Strict Two-Phase Clock Step:** To mirror physical edge-triggered flip-flops and prevent data teleportation across wires within a single loop iteration, every global `step()` preserves pre-edge values for all `DIM × DIM` cores (`256` by default). The implementation writes in a reverse sweep (bottom-to-top, right-to-left) so each core reads only untouched pre-edge neighbors; this is equivalent to the original full-grid snapshot and avoids a large stack copy at `DIM = 64`.
 * **Weight-Stationary Dataflow:**
-  * **Weights ($w$):** Parked inside each core's local `i8` register across compute waves (`ControlSignal::LoadWeight` shifts weights top-to-bottom over 16 cycles).
-  * **Activations ($a$):** Stream West $\rightarrow$ East (`i8`) across rows.
-  * **Partial Sums ($p$):** Accumulate North $\rightarrow$ South (`i32` internal accumulator width to prevent overflow across 16-deep columns) and exit at the South edge (`row 15`).
-* **L1-Resident Footprint:** At ~12 bytes per `MacCore`, the entire `16 × 16` systolic grid occupies **~3 KB** on the stack or `.bss`, ensuring 100% L1 data cache residency during host benchmarks and seamless compilation to WebAssembly (`wasm32-unknown-unknown`) if desired.
+  * **Weights ($w$):** Parked in each core's local `P::Elem` register (`i8` by default) across compute waves (`ControlSignal::LoadWeight` shifts weights top-to-bottom over `DIM` cycles).
+  * **Activations ($a$):** Stream West $\rightarrow$ East as `P::Elem`.
+  * **Partial Sums ($p$):** Accumulate North $\rightarrow$ South as `P::Acc` (`i32` for INT2–INT8, `i64` for INT16) and exit at the South edge (`row DIM - 1`).
+* **L1-Resident Footprint:** The default `MacCore<Int8>` is **8 bytes** per core, so the default `16 × 16` grid is **~2 KiB** on the stack or `.bss`. (The early concept's ~12 bytes / ~3 KB estimate was superseded by the implemented register layout.) Larger `DIM` and `Int16` scale the footprint accordingly, while remaining allocation-free.
 
 ---
 
-## 3. Dataflow & Timing Invariants (`16 × 16` Tile)
+## 3. Dataflow & Timing Invariants (`16 × 16` Default Tile)
 Multiplying an input activation tile $A_{16 \times 16}$ by stationary weights $B_{16 \times 16}$ requires **systolic skewing**: row $r$ of $A$ enters column `0` delayed by $r$ virtual clock cycles so activations and partial sums meet diagonally across the grid.
+
+For a general edge length $D$, the cycle formulas are load `D`, fill `D - 1`, compute `3D - 1` (including the output-pin stage), and total `4D - 1`. The table below is the `D = 16` special case.
 
 | Phase | Virtual Cycles | Hardware Operation |
 | :--- | :--- | :--- |
@@ -62,6 +71,10 @@ lodolite/
 
 ## 5. Benchmark Scenarios & Metrics
 
+> The scenario tables and cycle numbers in this section are the default
+> 16 × 16 INT8 results. v3 keeps them as the regression baseline and adds
+> selectable 4–64 edge lengths and integer precisions.
+
 Implement three deterministic benchmark workloads comparing **Host Wall-Clock Time** against **Virtual NPU Time (`cycles × 2.0 ns`)**:
 
 1. **Scenario A — Single-Tile Edge Audio Frame (`16 × 16` GEMM):**
@@ -92,7 +105,7 @@ Implement three deterministic benchmark workloads comparing **Host Wall-Clock Ti
 
 ## Revision 01 — Scaling via Folding & Divide-and-Conquer
 
-**Status:** **v2a, v2b, and v2c are implemented** — `gemm_i8_streamed` and `conv3x3_streamed` ship as additive APIs with the `U(T)` report in `benches/streaming.rs`; shadow weights ship as the additive `gemm_i8_shadowed` scheduler with its report in `benches/shadow.rs`; and the `LodoliteMesh<2, 2>` tensor/data-parallel drivers ship with `BoundaryIn::north_psum` and the report in `benches/mesh.rs`. The v1 specification in §1–§6 and its implemented baseline remain authoritative; the v2 acceptance criteria below are unchanged.
+**Status:** **v2a, v2b, v2c, and v3 are implemented** — `gemm_i8_streamed` and `conv3x3_streamed` ship as additive APIs with the `U(T)` report in `benches/streaming.rs`; shadow weights ship as the additive `gemm_i8_shadowed` scheduler with its report in `benches/shadow.rs`; the `LodoliteMesh<2, 2>` tensor/data-parallel drivers ship with `BoundaryIn::north_psum` and the report in `benches/mesh.rs`; and v3 adds generic `DIM`/precision parameters (Revision 02). The v1 specification in §1–§6 and its implemented baseline remain the default and regression contract; the v2 acceptance criteria below are unchanged.
 
 ### 1. Scale Model & Reference Numbers
 
@@ -157,4 +170,42 @@ Ideal latencies assume 100% utilization. Realistic latency must divide by the ac
 6. **Mesh determinism:** Tensor-parallel and data-parallel modes produce identical results across repeated runs and match per-tile reference executions.
 7. **Reporting:** The benchmark suite reports ideal and utilization-adjusted latency, both cycle bases, simulator throughput, and the host simulation ratio; MLPerf proxies are explicitly labeled.
 8. **Documentation:** `docs/DECISIONS.md` and `README.md` are updated to match the accepted v2 interfaces.
+
+---
+
+## Revision 02 — v3 Scalable Dimensions & Integer Precisions
+
+**Status:** implemented and deployed (2026-12-08). Authoritative contract:
+[`DECISIONS.md`](DECISIONS.md) §12.
+
+The default remains `16 × 16` INT8; v3 adds two generic parameters without
+breaking existing call sites:
+
+```rust
+MacCore<P: Precision = Int8>
+VirtualNpu<const DIM: usize = 16, P: Precision = Int8>
+LodoliteMesh<const ROWS: usize, const COLS: usize, const DIM: usize = 16, P: Precision = Int8>
+BoundaryIn<const DIM: usize = 16, P: Precision = Int8>
+```
+
+Supported configurations:
+
+- **Edge length:** `DIM ∈ {4, 8, 16, 32, 64}`.
+- **Precision:** INT2 (`[-2, 1]`), Ternary (`{-1, 0, +1}`), INT4 (`[-8, 7]`),
+  INT8 (`[-128, 127]`), and INT16 (`[-32768, 32767]`).
+- **Accumulators:** `i32` for INT2–INT8, `i64` for INT16.
+- **Packing:** INT2/Ternary 4/byte, INT4 2/byte, INT8 1/byte, INT16 2 bytes.
+
+All five scheduler entry points (`gemm_i8`, `gemm_i8_streamed`,
+`gemm_i8_shadowed`, `conv3x3`, `conv3x3_streamed`) and both mesh drivers are
+generic over `DIM`/`P`; the historical `_i8` names are retained. General cycle
+laws: load `DIM`, tiled compute `3*DIM - 1`, streamed compute
+`M + 2*DIM - 1`, mesh stagger `DIM + 1`. For `DIM < 9`, a 3 × 3 convolution is
+split into `ceil(9/DIM)` K residencies. Packed weight-load bytes are tracked in
+`Counters::weight_bytes_loaded`.
+
+The browser demo exposes array-size and precision selectors and a scaled-tile
+run control. Tests cover every precision at every supported `DIM` through the
+tiled, streamed, and shadowed GEMM and convolution paths, plus mesh parity at
+non-default dimensions (`tests/scaling.rs`).
 

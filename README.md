@@ -53,7 +53,7 @@ docker compose -f docker/compose.yaml build
 - [Architecture & Benchmarks](docs/ARCHITECTURE.md) — Public constants, systolic array dataflow, and benchmark tables
 - [Concept](docs/concept.md) — Design concept and background
 - [Design Decisions](docs/DECISIONS.md) — Architectural decision log
-- [Scaling & Precision](docs/SOW-SCALING.md) — Parameterized dimensions and sub-INT8 modes
+- [Scaling & Precision](docs/SOW-SCALING.md) — Parameterized dimensions and integer precision modes
 - [Tiny Benchmark](docs/TINY_BENCHMARK.md) & [Results](docs/TINY_BENCHMARK_RESULTS.md) — Tiny 2.1 evaluation
 - [Web Demo](docs/WEB_DEMO.md) — Browser WASM demo guide
 

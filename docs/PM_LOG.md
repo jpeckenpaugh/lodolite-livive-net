@@ -184,3 +184,24 @@ This log is durable; do not rewrite history, append entries.
   `"The capital of France is Paris."`, no console errors. Scaled tile reports
   16×16 INT8 = 16/47/63 cycles, 256 B packed weights, U-compute 34.04% / U-total
   25.40%; 64×64 INT2 = 64/191/255 cycles, 1,024 B packed weights.
+
+## 2026-12-08 — documentation drift sweep after v3
+
+- Swept README, UI (`index.html`, `web/lodolite.js`, `web/README.md`), and docs
+  for `INT8`/`16 × 16` claims. References that describe the **default**
+  configuration, the Tiny 2.1 INT8 workload, or historical milestones were kept;
+  claims presenting INT8/16×16 as the only capability were corrected.
+- UI: page title/meta and hero now say “integer NPU” and name the selectable
+  4–64 dimensions and INT2–INT16 precisions. The Tiny/microbench utilization
+  helper is commented as default-array-only.
+- `web/README.md`: refreshed the pinned WASM build record (61,605 bytes,
+  `7796a027…b1e924`), source hash, new scaled ABI exports, and scaled stats
+  layout.
+- `docs/ARCHITECTURE.md`: generalized the top-level description and added a
+  banner that v1–v2c figures are the default 16×16 INT8 special case.
+- `docs/concept.md`: marked as the original v1–v2c record; corrected the
+  snapshot-based step and 12-byte/core/~3 KB footprint claims; added Revision 02
+  for v3.
+- `docs/SOW-SCALING.md` and `README.md` now say “integer precision modes” rather
+  than “sub-INT8”; `docs/DECISIONS.md` §2 cross-references §12.
+- Gates: `make check` passes; WASM remains byte-identical.

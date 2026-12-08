@@ -10,7 +10,7 @@
   <title>lodolite · deterministic NPU simulator</title>
   <meta
     name="description"
-    content="Run the lodolite cycle-accurate INT8 systolic-array simulator and Tiny 2.1 in the browser via raw WebAssembly."
+    content="Run the lodolite cycle-accurate integer systolic-array simulator (INT2–INT16, 4×4–64×64) and Tiny 2.1 in the browser via raw WebAssembly."
   />
   <link rel="stylesheet" href="web/lodolite.css" />
   <link rel="icon" type="image/svg+xml" href="web/favicon.svg" />
@@ -33,10 +33,12 @@
   <main>
     <section class="intro">
       <div>
-        <h1>Cycle-accurate INT8, in your browser.</h1>
+        <h1>Cycle-accurate integer NPU, in your browser.</h1>
         <p>
-          A 16 × 16 weight-stationary systolic array simulated as a strict
-          two-phase state machine. Every cycle, wavefront and partial sum is
+          A parameterized weight-stationary systolic array (default 16 × 16
+          INT8) simulated as a strict two-phase state machine. Array edges from
+          4 × 4 to 64 × 64 and INT2, Ternary, INT4, INT8, and INT16 arithmetic
+          are selectable below. Every cycle, wavefront and partial sum is
           deterministic. The Tiny 2.1 linear layers run on the virtual TPU;
           attention, RMSNorm, softmax and argmax stay on the host.
         </p>

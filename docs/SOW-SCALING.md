@@ -1,4 +1,4 @@
-# Statement of Work: Scaling Array Dimensions & Sub-INT8 Quantization
+# Statement of Work: Scaling Array Dimensions & Integer Precision Modes
 
 **Repository:** `lodolite-livive-net`  
 **Status:** Accepted — committed (`49f3e1a`) and deployed  
@@ -6,7 +6,7 @@
 ## 1. Objective
 Extend `lodolite-livive-net` from a fixed `16 × 16` `INT8` systolic array simulator to support:
 1. **Parameterized array dimensions** (`const DIM: usize`) across `4 × 4`, `8 × 8`, `16 × 16`, `32 × 32`, and `64 × 64`.
-2. **Sub-INT8 quantization modes** (`INT4` and `Ternary`) alongside `INT8`, while preserving `#![no_std]` zero-allocation guarantees.
+2. **Integer precision modes** (`INT2`, `Ternary`, `INT4`, `INT8`, and `INT16`), while preserving `#![no_std]` zero-allocation guarantees. The default remains `16 × 16` INT8.
 
 ---
 
@@ -17,7 +17,7 @@ Extend `lodolite-livive-net` from a fixed `16 × 16` `INT8` systolic array simul
 - Derive `LOAD_CYCLES = DIM as u64` and `COMPUTE_CYCLES = (3 * DIM - 1) as u64` from `DIM` instead of hardcoded `16` and `47`. The `3 * DIM - 1` form includes the output-pin stage mandated by `docs/DECISIONS.md` §3; the original `2 * DIM - 1` text here was a drafting error. Streamed compute remains `M + 2 * DIM - 1`.
 - Add parameterized test suites verifying cycle-accurate wavefronts, tiling, and `Mesh` execution at `DIM ∈ {4, 8, 16, 32, 64}`.
 
-### Phase 2: Sub-INT8 Quantization (`INT4` & `Ternary`)
+### Phase 2: Integer Precision Modes
 - Extend `src/mac.rs` and precision configuration to support:
   - **`INT16`** (`[-32768, 32767]`, 2 bytes per element, `i64` accumulator)
   - **`INT8`** (`[-128, 127]`, baseline)

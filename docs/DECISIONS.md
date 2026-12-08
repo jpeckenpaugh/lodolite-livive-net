@@ -13,7 +13,11 @@ wins**; deviations are deliberate and listed in §8.
 - Spec's `src/core.rs` is renamed **`src/mac.rs`** to avoid shadowing the `core` crate under `no_std`.
 - `.gitignore` contains `/target`; commit `Cargo.lock`.
 
-## 2. Constants (`src/lib.rs`, single source of truth)
+## 2. Constants (`src/lib.rs`, default 16 × 16 INT8 configuration)
+
+> These crate-level constants remain the default-instance values. Since v3, use
+> the per-instance associated constants on `VirtualNpu<DIM, P>` for non-default
+> arrays; see §12.
 
 ```rust
 pub const DIM: usize = 16;

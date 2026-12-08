@@ -109,6 +109,8 @@
     return ms < 1 ? `${(ms * 1000).toFixed(0)} µs` : fmtMs(ms);
   }
 
+  // Tiny and legacy microbenchmark rows run on the default 16x16 array.
+  // Scaled-tile rows read utilization from the WASM stats array instead.
   function pct(useful, cycles) {
     if (!cycles) return "—";
     return `${((useful / (cycles * 256)) * 100).toFixed(2)}%`;

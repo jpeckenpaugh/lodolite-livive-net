@@ -32,9 +32,9 @@ buffers.
 | Target | `wasm32-unknown-unknown` |
 | Rust | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | `wasm-opt` | `wasm-opt version 133` (`-Oz --all-features`) |
-| Committed WASM size | 37,859 bytes |
-| Committed WASM SHA-256 | `af9b5479f11fbc30de70a37bac88cc4ce4a7a810a8407f28ae5c7f563bdfaaa5` |
-| `web/wasm/src/lib.rs` SHA-256 | `893659deda893453b99d26336571fc77ba99c859800fb5ec94b9cd583dd41acd` |
+| Committed WASM size | 61,605 bytes |
+| Committed WASM SHA-256 | `7796a027e83aeea07082ad04061a5a5b742f14a8c3dbd9de768c811c79b1e924` |
+| `web/wasm/src/lib.rs` SHA-256 | `cebf35cb4cf24825ab74f7dc5210ae00b6a07a5cb453f93e13a7a333b873be75` |
 | `web/wasm/Cargo.toml` SHA-256 | `b357dfdfedc5315d0c080dc9c536eec84c7f9337e680cfbe241eb187590a501c` |
 
 `web/build.sh --check` passed on this machine after the committed artifact was
@@ -53,6 +53,12 @@ error code, output length]`.
 Bench stats: `[load, compute, total cycles, useful MACs, checksum, error code,
 mode, reserved]`.
 
+Scaled-tile stats (after `lodolite_run_scaled_gemm`):
+`[load, compute, total cycles, useful MACs, packed weight bytes, MACs/cycle,
+U-total %, U-compute %]`. Element and accumulator registers remain integer; the
+array edge and precision are selected with `lodolite_set_dim` and
+`lodolite_set_precision`.
+
 Key exports:
 
 ```text
@@ -62,6 +68,9 @@ lodolite_load             lodolite_begin
 lodolite_next             lodolite_output_ptr/len
 lodolite_stats_ptr        lodolite_bench_stats_ptr
 lodolite_bench_gemm       lodolite_bench_conv
+lodolite_set_dim          lodolite_get_dim
+lodolite_set_precision    lodolite_get_precision
+lodolite_run_scaled_gemm  lodolite_weight_bytes_loaded
 lodolite_last_error       lodolite_reset
 ```
 
