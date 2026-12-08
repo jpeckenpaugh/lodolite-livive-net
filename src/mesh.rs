@@ -307,8 +307,8 @@ impl LodoliteMesh<2, 2> {
 
                     // Capture only the final row of the chain.
                     if has_lower {
-                        for col in 0..2 {
-                            let outputs = self.tiles[1][col].south_outputs();
+                        for (col, tile) in self.tiles[1].iter().enumerate() {
+                            let outputs = tile.south_outputs();
                             for (nn, &value) in outputs.iter().enumerate() {
                                 let src = tick as isize - (2 * DIM + 1) as isize - nn as isize;
                                 if src >= 0 && (src as usize) < m {
@@ -320,8 +320,8 @@ impl LodoliteMesh<2, 2> {
                             }
                         }
                     } else {
-                        for col in 0..2 {
-                            let outputs = self.tiles[0][col].south_outputs();
+                        for (col, tile) in self.tiles[0].iter().enumerate() {
+                            let outputs = tile.south_outputs();
                             for (nn, &value) in outputs.iter().enumerate() {
                                 let src = tick as isize - DIM as isize - nn as isize;
                                 if src >= 0 && (src as usize) < m {
