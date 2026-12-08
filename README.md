@@ -8,9 +8,10 @@ Deterministic, zero-allocation (`#![no_std]`) Rust simulation of a 256-core (16 
 - **Live web demo:** [lodolite.livive.net](https://lodolite.livive.net/)
 
 <p align="center">
-  <img src="docs/assets/lodolite-npu.jpg" alt="Lodolite 16x16 INT8 Weight-Stationary Systolic Array NPU" width="32%" />
-  <img src="docs/assets/lodolite-ekc-cube.jpg" alt="Lodolite AI - Empirical Knowledge Compilation" width="32%" />
-  <img src="docs/assets/lodolite-lightcone.jpg" alt="Lodolite Wavefront Lightcone" width="32%" />
+  <img src="docs/assets/lodolite-npu.jpg" alt="Lodolite 16x16 INT8 Weight-Stationary Systolic Array NPU" width="24%" />
+  <img src="docs/assets/lodolite-ekc-cube.jpg" alt="Lodolite AI - Empirical Knowledge Compilation" width="24%" />
+  <img src="docs/assets/lodolite-lightcone.jpg" alt="Lodolite Wavefront Lightcone" width="24%" />
+  <img src="docs/assets/lodolite-knowledge-execution.jpg" alt="Lodolite Knowledge Execution" width="24%" />
 </p>
 
 ## Quickstart
