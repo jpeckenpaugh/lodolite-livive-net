@@ -169,3 +169,18 @@ This log is durable; do not rewrite history, append entries.
   matches the committed artifact; `web/build.sh --check` remains byte-identical.
 - No known blockers; a human browser pass of the new scaled controls is the only
   remaining check.
+
+## 2026-12-08 — fix bundled-data 404 and scaled-tile labels
+
+- The offline-bundle commit (`4e3a9e7`) wrote `TINY.BIN` and `scenarios.json` to
+  `web/data/` but the page fetched `./data/`, so the live demo 404'd and fell
+  back to the local-file prompt. Fixed in `379df1c`: fetch same-origin
+  `web/data/TINY.BIN` and `web/data/scenarios.json`; page and docs now describe
+  the bundled layout.
+- Fixed `c330b60`: the scaled-tile panel had U-compute and U-total labels
+  reversed relative to the WASM stats array.
+- Live verification (hard reload required because GitHub Pages caches assets for
+  ~10 minutes): model fetched 381,808 B, 22 scenarios loaded, France returned
+  `"The capital of France is Paris."`, no console errors. Scaled tile reports
+  16×16 INT8 = 16/47/63 cycles, 256 B packed weights, U-compute 34.04% / U-total
+  25.40%; 64×64 INT2 = 64/191/255 cycles, 1,024 B packed weights.
