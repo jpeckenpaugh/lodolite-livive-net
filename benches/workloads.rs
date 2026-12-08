@@ -128,7 +128,7 @@ fn gemm_row(workload: &'static str, m: usize, n: usize, k: usize, seed: u64) -> 
     let expected = naive_gemm(&a, &b, m, n, k);
 
     let mut checked_out = vec![0i32; m * n];
-    let mut checked_npu = VirtualNpu::new();
+    let mut checked_npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8(&mut checked_npu, &a, &b, &mut checked_out, m, n, k);
     assert_eq!(checked_out, expected, "{workload}: simulator != reference");
     let checked = checked_npu.counters();
@@ -137,7 +137,7 @@ fn gemm_row(workload: &'static str, m: usize, n: usize, k: usize, seed: u64) -> 
 
     let sim = bench(|| {
         let mut out = vec![0i32; m * n];
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
         gemm_i8(&mut npu, black_box(&a), black_box(&b), &mut out, m, n, k);
         (npu.counters(), out)
     });
@@ -166,7 +166,7 @@ fn conv_row(workload: &'static str, h: usize, w: usize, seed: u64) -> Row {
     let expected = naive_conv(&img, &kernel, h, w);
 
     let mut checked_out = vec![0i32; (h - 2) * (w - 2)];
-    let mut checked_npu = VirtualNpu::new();
+    let mut checked_npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3(&mut checked_npu, &img, &kernel, &mut checked_out, h, w);
     assert_eq!(checked_out, expected, "{workload}: simulator != reference");
     let checked = checked_npu.counters();
@@ -175,7 +175,7 @@ fn conv_row(workload: &'static str, h: usize, w: usize, seed: u64) -> Row {
 
     let sim = bench(|| {
         let mut out = vec![0i32; (h - 2) * (w - 2)];
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
         conv3x3(&mut npu, black_box(&img), &kernel, &mut out, h, w);
         (npu.counters(), out)
     });

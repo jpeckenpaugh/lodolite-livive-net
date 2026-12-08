@@ -65,6 +65,33 @@
     return new Float64Array(S.memory.buffer, S.exports.lodolite_bench_stats_ptr(), 8);
   }
 
+  const PRECISION_NAMES = ["INT2", "Ternary", "INT4", "INT8", "INT16"];
+
+  function runScaledTile() {
+    if (!S.exports || S.benchBusy || S.running) return;
+    const dim = Number($("scaled-dim").value);
+    const precision = Number($("scaled-precision").value);
+    if (S.exports.lodolite_set_dim(dim) !== 0
+      || S.exports.lodolite_set_precision(precision) !== 0) {
+      $("scaled-note").textContent = "Unsupported array size or precision.";
+      return;
+    }
+    const rc = S.exports.lodolite_run_scaled_gemm(dim, dim, dim);
+    if (rc !== 0) {
+      $("scaled-note").textContent = `Scaled benchmark failed with code ${rc}.`;
+      return;
+    }
+    const st = benchStats();
+    const weightBytes = S.exports.lodolite_weight_bytes_loaded();
+    const name = PRECISION_NAMES[precision] || `precision ${precision}`;
+    $("scaled-note").textContent =
+      `${dim} × ${dim} ${name} edge cube: load ${fmtInt(st[0])} · compute ${fmtInt(st[1])}`
+      + ` · total ${fmtInt(st[2])} cycles (${fmtUsFromCycles(st[2])})`
+      + ` · useful ${fmtInt(st[3])} MACs · packed weights ${fmtInt(weightBytes)} B`
+      + ` · U-compute ${st[6].toFixed(2)}% · U-total ${st[7].toFixed(2)}%`;
+    log(`scaled ${dim}x${dim} ${name}: ${fmtInt(st[2])} cycles, ${fmtInt(weightBytes)} weight bytes`);
+  }
+
   function fmtInt(n) {
     return Number.isFinite(n) ? intFmt.format(Math.round(n)) : "—";
   }
@@ -135,6 +162,7 @@
     $("scenario").disabled = running || S.scenarios.length === 0;
     $("prompt").disabled = running;
     $("bench-run").disabled = running || !S.exports;
+    $("scaled-run").disabled = running || !S.exports;
   }
 
   async function instantiateWasm() {
@@ -166,6 +194,12 @@
       "lodolite_bench_stats_ptr",
       "lodolite_bench_gemm",
       "lodolite_bench_conv",
+      "lodolite_set_dim",
+      "lodolite_get_dim",
+      "lodolite_set_precision",
+      "lodolite_get_precision",
+      "lodolite_weight_bytes_loaded",
+      "lodolite_run_scaled_gemm",
       "lodolite_last_error",
     ];
     for (const name of required) {
@@ -648,6 +682,7 @@
     });
     $("bench-run").addEventListener("click", runBenches);
     $("bench-compare").addEventListener("change", renderBenchRows);
+    $("scaled-run").addEventListener("click", runScaledTile);
     $("clear-log").addEventListener("click", () => { $("log").textContent = ""; });
   }
 

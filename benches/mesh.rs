@@ -151,7 +151,7 @@ fn run_gemm(a: &[i8], b: &[i8], case: &Case, mode: Mode) -> (Vec<i32>, Row) {
     let mut out = vec![0i32; case.m * case.n];
     match mode {
         Mode::Streamed => {
-            let mut npu = lodolite::VirtualNpu::new();
+            let mut npu = lodolite::VirtualNpu::<16, lodolite::Int8>::new();
             gemm_i8_streamed(&mut npu, a, b, &mut out, case.m, case.n, case.k);
             let c = npu.counters();
             (
@@ -167,7 +167,7 @@ fn run_gemm(a: &[i8], b: &[i8], case: &Case, mode: Mode) -> (Vec<i32>, Row) {
             )
         }
         Mode::Shadowed => {
-            let mut npu = lodolite::VirtualNpu::new();
+            let mut npu = lodolite::VirtualNpu::<16, lodolite::Int8>::new();
             gemm_i8_shadowed(&mut npu, a, b, &mut out, case.m, case.n, case.k);
             let c = npu.counters();
             (
@@ -300,7 +300,7 @@ fn run_conv_case() {
 
     // Streamed single tile.
     let mut out = vec![0i32; positions];
-    let mut npu = lodolite::VirtualNpu::new();
+    let mut npu = lodolite::VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3_streamed(&mut npu, &img, &kernel, &mut out, h, w);
     assert_eq!(out, expected, "conv streamed mismatch");
     let c = npu.counters();
@@ -356,7 +356,7 @@ fn run_conv_case() {
 
     let streamed_sim = bench(|| {
         let mut out = vec![0i32; positions];
-        let mut npu = lodolite::VirtualNpu::new();
+        let mut npu = lodolite::VirtualNpu::<16, lodolite::Int8>::new();
         conv3x3_streamed(&mut npu, black_box(&img), &kernel, &mut out, h, w);
         (npu.counters(), out)
     });

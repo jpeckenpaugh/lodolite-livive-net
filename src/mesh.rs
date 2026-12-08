@@ -16,27 +16,27 @@
 
 use crate::array::{BoundaryIn, Counters, VirtualNpu};
 use crate::mac::ControlSignal;
-use crate::{DIM, MACS_PER_CYCLE};
+use crate::precision::{Int8, Precision};
 
 /// Global telemetry for a `2 × 2` mesh.
 ///
 /// `cycles` counts global coordinator ticks. Every tile is stepped on every
 /// tick (with [`ControlSignal::Compute`] or [`ControlSignal::Stall`]), so each
 /// tile's [`Counters::total_cycles`] equals [`MeshCounters::cycles`] and
-/// `raw_macs` is exactly `cycles * 4 * 256`.
+/// `raw_macs` is exactly `cycles * 4 * DIM * DIM`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MeshCounters {
     /// Global coordinator ticks.
     pub cycles: u64,
-    /// Tick slots spent loading weights (16 per pass, all four tiles in
+    /// Tick slots spent loading weights (`DIM` per pass, all four tiles in
     /// parallel).
     pub load_cycles: u64,
     /// Tick slots spent in the compute span (`cycles - load_cycles`).
     pub compute_cycles: u64,
     /// Tick slots in which a chained lower row was waiting to start
-    /// (17 per chained pass).
+    /// (`DIM + 1` per chained pass).
     pub stagger_cycles: u64,
-    /// Raw array MAC operations: `cycles * 4 * 256`.
+    /// Raw array MAC operations: `cycles * 4 * DIM * DIM`.
     pub raw_macs: u64,
     /// Sum of the useful MAC counts reported by the four tiles.
     pub useful_macs: u64,
@@ -44,20 +44,27 @@ pub struct MeshCounters {
     pub tiles: [Counters; 4],
 }
 
-/// A `ROWS × COLS` mesh of independent `16 × 16` systolic arrays.
+/// A `ROWS × COLS` mesh of independent `DIM × DIM` systolic arrays.
 ///
 /// The tiles share only a global clock and the coordinator's cycle counters;
 /// all data movement between tiles is explicit through
-/// [`BoundaryIn::north_psum`]. The `2 × 2` instance is roughly 8 KiB.
-pub struct LodoliteMesh<const ROWS: usize, const COLS: usize> {
-    tiles: [[VirtualNpu; COLS]; ROWS],
+/// [`BoundaryIn::north_psum`]. The `2 × 2` `16 × 16` `INT8` instance is roughly 8 KiB.
+pub struct LodoliteMesh<
+    const ROWS: usize,
+    const COLS: usize,
+    const DIM: usize = 16,
+    P: Precision = Int8,
+> {
+    tiles: [[VirtualNpu<DIM, P>; COLS]; ROWS],
     cycles: u64,
     load_cycles: u64,
     compute_cycles: u64,
     stagger_cycles: u64,
 }
 
-impl<const ROWS: usize, const COLS: usize> LodoliteMesh<ROWS, COLS> {
+impl<const ROWS: usize, const COLS: usize, const DIM: usize, P: Precision>
+    LodoliteMesh<ROWS, COLS, DIM, P>
+{
     /// Creates a mesh with every tile and counter zeroed.
     ///
     /// This is not a `const fn` because it uses [`core::array::from_fn`].
@@ -76,7 +83,7 @@ impl<const ROWS: usize, const COLS: usize> LodoliteMesh<ROWS, COLS> {
     /// # Panics
     ///
     /// Panics if `row >= ROWS` or `col >= COLS`.
-    pub fn tile(&self, row: usize, col: usize) -> &VirtualNpu {
+    pub fn tile(&self, row: usize, col: usize) -> &VirtualNpu<DIM, P> {
         &self.tiles[row][col]
     }
 
@@ -89,7 +96,8 @@ impl<const ROWS: usize, const COLS: usize> LodoliteMesh<ROWS, COLS> {
     }
 
     /// Steps every tile once and advances the global cycle counter.
-    fn step_all(&mut self, ctrl: ControlSignal, inputs: &[[BoundaryIn; COLS]; ROWS]) {
+    #[allow(dead_code)]
+    fn step_all(&mut self, ctrl: ControlSignal, inputs: &[[BoundaryIn<DIM, P>; COLS]; ROWS]) {
         for (row, input_row) in inputs.iter().enumerate() {
             for (col, input) in input_row.iter().enumerate() {
                 self.tiles[row][col].step(ctrl, *input);
@@ -112,18 +120,26 @@ impl<const ROWS: usize, const COLS: usize> LodoliteMesh<ROWS, COLS> {
     }
 }
 
-impl<const ROWS: usize, const COLS: usize> Default for LodoliteMesh<ROWS, COLS> {
+impl<const ROWS: usize, const COLS: usize, const DIM: usize, P: Precision> Default
+    for LodoliteMesh<ROWS, COLS, DIM, P>
+{
     fn default() -> Self {
         Self::new()
     }
 }
 
-/// Builds a `16 × 16` weight tile from `b` (row-major `k × n`).
+/// Builds a `DIM × DIM` weight tile from `b` (row-major `k × n`).
 ///
-/// Rows `k_base..k_base+16` and columns `n_base..n_base+16` are copied; indices
-/// outside `k × n` are zero-filled.
-fn weight_tile(b: &[i8], n: usize, k: usize, k_base: usize, n_base: usize) -> [[i8; DIM]; DIM] {
-    let mut tile = [[0i8; DIM]; DIM];
+/// Rows `k_base..k_base+DIM` and columns `n_base..n_base+DIM` are copied;
+/// indices outside `k × n` are zero-filled.
+fn weight_tile<const DIM: usize, P: Precision>(
+    b: &[P::Elem],
+    n: usize,
+    k: usize,
+    k_base: usize,
+    n_base: usize,
+) -> [[P::Elem; DIM]; DIM] {
+    let mut tile = [[P::ZERO; DIM]; DIM];
     for (kk, row) in tile.iter_mut().enumerate() {
         let k_index = k_base + kk;
         if k_index >= k {
@@ -139,7 +155,7 @@ fn weight_tile(b: &[i8], n: usize, k: usize, k_base: usize, n_base: usize) -> [[
     tile
 }
 
-impl LodoliteMesh<2, 2> {
+impl<const DIM: usize, P: Precision> LodoliteMesh<2, 2, DIM, P> {
     /// Returns the mesh telemetry.
     pub fn counters(&self) -> MeshCounters {
         let tiles = [
@@ -154,7 +170,7 @@ impl LodoliteMesh<2, 2> {
             load_cycles: self.load_cycles,
             compute_cycles: self.compute_cycles,
             stagger_cycles: self.stagger_cycles,
-            raw_macs: self.cycles * 4 * MACS_PER_CYCLE,
+            raw_macs: self.cycles * 4 * VirtualNpu::<DIM, P>::MACS_PER_CYCLE,
             useful_macs,
             tiles,
         }
@@ -170,25 +186,25 @@ impl LodoliteMesh<2, 2> {
         }
     }
 
-    /// Tensor-parallel `INT8` GEMM with the reduction dimension split in two.
+    /// Tensor-parallel GEMM with the reduction dimension split in two.
     ///
     /// Row-major `a`: `m×k`, `b`: `k×n`, `c`: `m×n`. `c` must be zeroed by the
     /// caller; results accumulate into it. This matches the accumulation,
     /// out-of-range read, and panic contracts of [`crate::gemm_i8`].
     ///
-    /// The driver loops over `32`-wide `K` passes and `32`-wide `N` passes.
-    /// For each pass it builds four `16 × 16` weight tiles, loads all four in
-    /// parallel for 16 global ticks, resets their datapaths, and then runs a
-    /// compute span. Upper tiles cover the first `K` half and lower tiles the
-    /// second; the left and right columns cover adjacent `N` halves.
+    /// The driver loops over `2 * DIM`-wide `K` passes and `2 * DIM`-wide `N`
+    /// passes. For each pass it builds four `DIM × DIM` weight tiles, loads all
+    /// four in parallel for `DIM` global ticks, resets their datapaths, and then
+    /// runs a compute span. Upper tiles cover the first `K` half and lower tiles
+    /// the second; the left and right columns cover adjacent `N` halves.
     ///
     /// When both `K` halves are present the pass is *chained*: the upper row
-    /// runs `m + 31` compute ticks, the lower row stalls for 17 ticks, then
-    /// runs its own `m + 31` ticks. The coordinator snapshots the upper
-    /// [`VirtualNpu::south_outputs`] before stepping any tile, so the lower
-    /// north edge sees the registered previous-edge partial sum. The full pass
-    /// therefore spans `m + 48` global compute ticks. Without a valid lower
-    /// half the span is `m + 31` and no stagger is charged.
+    /// runs `m + 2*DIM - 1` compute ticks, the lower row stalls for `DIM + 1`
+    /// ticks, then runs its own `m + 2*DIM - 1` ticks. The coordinator snapshots
+    /// the upper [`VirtualNpu::south_outputs`] before stepping any tile, so the
+    /// lower north edge sees the registered previous-edge partial sum. The full
+    /// pass therefore spans `m + 3*DIM` global compute ticks. Without a valid
+    /// lower half the span is `m + 2*DIM - 1` and no stagger is charged.
     ///
     /// Each pass records `m * valid_n * valid_k` useful MACs on each tile,
     /// where `valid_*` are that tile's real (non-padding) extents. Summed over
@@ -201,9 +217,9 @@ impl LodoliteMesh<2, 2> {
     /// Values `m == 0`, `n == 0`, or `k == 0` return immediately.
     pub fn gemm_i8_tensor_parallel(
         &mut self,
-        a: &[i8],
-        b: &[i8],
-        c: &mut [i32],
+        a: &[P::Elem],
+        b: &[P::Elem],
+        c: &mut [P::Acc],
         m: usize,
         n: usize,
         k: usize,
@@ -217,19 +233,19 @@ impl LodoliteMesh<2, 2> {
             let mut n0 = 0;
             while n0 < n {
                 let weights = [
-                    weight_tile(b, n, k, k0, n0),
-                    weight_tile(b, n, k, k0, n0 + DIM),
-                    weight_tile(b, n, k, k0 + DIM, n0),
-                    weight_tile(b, n, k, k0 + DIM, n0 + DIM),
+                    weight_tile::<DIM, P>(b, n, k, k0, n0),
+                    weight_tile::<DIM, P>(b, n, k, k0, n0 + DIM),
+                    weight_tile::<DIM, P>(b, n, k, k0 + DIM, n0),
+                    weight_tile::<DIM, P>(b, n, k, k0 + DIM, n0 + DIM),
                 ];
 
-                // 16 parallel weight-load ticks. All four tiles are clocked.
+                // DIM parallel weight-load ticks. All four tiles are clocked.
                 for tick in 0..DIM {
                     let logical = DIM - 1 - tick;
                     let mut inputs = [[BoundaryIn::default(); 2]; 2];
                     for (index, weight) in weights.iter().enumerate() {
                         inputs[index / 2][index % 2] = BoundaryIn {
-                            west: [0; DIM],
+                            west: [P::ZERO; DIM],
                             weight_north: weight[logical],
                             ..Default::default()
                         };
@@ -250,14 +266,14 @@ impl LodoliteMesh<2, 2> {
                         self.tiles[0][1].south_outputs(),
                     ];
 
-                    let mut upper_west = [0i8; DIM];
+                    let mut upper_west = [P::ZERO; DIM];
                     for (kk, west) in upper_west.iter_mut().enumerate() {
                         let src = tick as isize - kk as isize;
                         if src >= 0 && (src as usize) < m && k0 + kk < k {
                             *west = a[src as usize * k + k0 + kk];
                         }
                     }
-                    let mut lower_west = [0i8; DIM];
+                    let mut lower_west = [P::ZERO; DIM];
                     let lower_tick = tick as isize - DIM as isize - 1;
                     for (kk, west) in lower_west.iter_mut().enumerate() {
                         let src = lower_tick - kk as isize;
@@ -314,7 +330,8 @@ impl LodoliteMesh<2, 2> {
                                 if src >= 0 && (src as usize) < m {
                                     let n_index = n0 + col * DIM + nn;
                                     if n_index < n {
-                                        c[src as usize * n + n_index] += value;
+                                        let index = src as usize * n + n_index;
+                                        c[index] = c[index] + value;
                                     }
                                 }
                             }
@@ -327,7 +344,8 @@ impl LodoliteMesh<2, 2> {
                                 if src >= 0 && (src as usize) < m {
                                     let n_index = n0 + col * DIM + nn;
                                     if n_index < n {
-                                        c[src as usize * n + n_index] += value;
+                                        let index = src as usize * n + n_index;
+                                        c[index] = c[index] + value;
                                     }
                                 }
                             }
@@ -357,17 +375,19 @@ impl LodoliteMesh<2, 2> {
 
     /// Data-parallel valid `3 × 3` convolution.
     ///
-    /// Valid (no) padding, stride 1. `img` is `h×w` row-major `i8` (grayscale
-    /// centered by `p - 128`); `out` is `(h-2)×(w-2)` row-major `i32`, zeroed
-    /// by the caller. Results accumulate. The buffer, panic, and `no_std`
-    /// contracts match [`crate::conv3x3`].
+    /// Valid (no) padding, stride 1. `img` is `h×w` row-major grayscale
+    /// (centered by `p - 128`); `out` is `(h-2)×(w-2)` row-major, zeroed by the
+    /// caller. Results accumulate. The buffer, panic, and `no_std` contracts
+    /// match [`crate::conv3x3`].
     ///
     /// The `P = (h-2)*(w-2)` output positions are split into four contiguous
-    /// balanced chunks (`P/4 + (i < P%4)`). The same kernel weight tile is
-    /// loaded into all four tiles in parallel for 16 ticks, then each tile runs
-    /// one `P_i + 31` stream over its own positions. Tiles that finish early
-    /// stall. The mesh span is `max_i(P_i + 31)` and each tile records `P_i * 9`
-    /// useful MACs; nothing is reduced across tiles.
+    /// balanced chunks (`P/4 + (i < P%4)`). The 9 kernel taps are tiled into
+    /// `ceil(9 / DIM)` weight residencies. For each residency the same kernel
+    /// weight slice is loaded into all four tiles in parallel for `DIM` ticks,
+    /// then each tile streams its own positions (`P_i + 2*DIM - 1` ticks) and
+    /// accumulates. Tiles that finish early stall. Each residency's mesh span
+    /// is `max_i(P_i + 2*DIM - 1)` and each tile records `P_i * valid_taps`
+    /// useful MACs; nothing is reduced across tiles. The total is `P * 9`.
     ///
     /// Images smaller than `3 × 3` produce no output and leave the mesh
     /// untouched.
@@ -378,9 +398,9 @@ impl LodoliteMesh<2, 2> {
     /// `(h - 2) * (w - 2)` for images of at least `3 × 3`.
     pub fn conv3x3_data_parallel(
         &mut self,
-        img: &[i8],
-        kernel: &[i8; 9],
-        out: &mut [i32],
+        img: &[P::Elem],
+        kernel: &[P::Elem; 9],
+        out: &mut [P::Acc],
         h: usize,
         w: usize,
     ) {
@@ -390,24 +410,6 @@ impl LodoliteMesh<2, 2> {
 
         let out_w = w - 2;
         let positions = (h - 2) * out_w;
-
-        let mut weight = [[0i8; DIM]; DIM];
-        for (cell, &tap) in weight.iter_mut().zip(kernel.iter()) {
-            cell[0] = tap;
-        }
-
-        // Load the same kernel tile into all four tiles in parallel.
-        for tick in 0..DIM {
-            let logical = DIM - 1 - tick;
-            let input = BoundaryIn {
-                west: [0; DIM],
-                weight_north: weight[logical],
-                ..Default::default()
-            };
-            let inputs = [[input; 2]; 2];
-            self.step_all(ControlSignal::LoadWeight, &inputs);
-        }
-        self.reset_datapaths();
 
         let base = positions / 4;
         let remainder = positions % 4;
@@ -425,51 +427,78 @@ impl LodoliteMesh<2, 2> {
             }
         }
 
-        for tick in 0..span {
-            for index in 0..4 {
-                let row = index / 2;
-                let col = index % 2;
-                let start = starts[index];
-                let length = lengths[index];
-                let compute = tick < length + 2 * DIM - 1;
+        let k_tiles = (9 + DIM - 1) / DIM;
+        for k_tile in 0..k_tiles {
+            let mut weight = [[P::ZERO; DIM]; DIM];
+            for (kk, row) in weight.iter_mut().enumerate() {
+                let tap = k_tile * DIM + kk;
+                if tap < 9 {
+                    row[0] = kernel[tap];
+                }
+            }
 
-                let mut input = BoundaryIn::default();
-                if compute {
-                    for (kk, west) in input.west.iter_mut().enumerate() {
-                        let src = tick as isize - kk as isize;
-                        if kk < 9 && src >= 0 && (src as usize) < length {
-                            let position = start + src as usize;
-                            let image_row = position / out_w + kk / 3;
-                            let image_col = position % out_w + kk % 3;
-                            if image_row < h && image_col < w {
-                                *west = img[image_row * w + image_col];
+            // Load the same kernel tile into all four tiles in parallel.
+            for tick in 0..DIM {
+                let logical = DIM - 1 - tick;
+                let input = BoundaryIn {
+                    west: [P::ZERO; DIM],
+                    weight_north: weight[logical],
+                    ..Default::default()
+                };
+                let inputs = [[input; 2]; 2];
+                self.step_all(ControlSignal::LoadWeight, &inputs);
+            }
+            self.reset_datapaths();
+
+            for tick in 0..span {
+                for index in 0..4 {
+                    let row = index / 2;
+                    let col = index % 2;
+                    let start = starts[index];
+                    let length = lengths[index];
+                    let compute = tick < length + 2 * DIM - 1;
+
+                    let mut input = BoundaryIn::default();
+                    if compute {
+                        for (kk, west) in input.west.iter_mut().enumerate() {
+                            let src = tick as isize - kk as isize;
+                            let tap = k_tile * DIM + kk;
+                            if tap < 9 && src >= 0 && (src as usize) < length {
+                                let position = start + src as usize;
+                                let image_row = position / out_w + tap / 3;
+                                let image_col = position % out_w + tap % 3;
+                                if image_row < h && image_col < w {
+                                    *west = img[image_row * w + image_col];
+                                }
                             }
                         }
                     }
-                }
 
-                let ctrl = if compute {
-                    ControlSignal::Compute
-                } else {
-                    ControlSignal::Stall
-                };
-                self.tiles[row][col].step(ctrl, input);
+                    let ctrl = if compute {
+                        ControlSignal::Compute
+                    } else {
+                        ControlSignal::Stall
+                    };
+                    self.tiles[row][col].step(ctrl, input);
 
-                if compute {
-                    let src = tick as isize - DIM as isize;
-                    if src >= 0 && (src as usize) < length {
-                        out[start + src as usize] += self.tiles[row][col].south_outputs()[0];
+                    if compute {
+                        let src = tick as isize - DIM as isize;
+                        if src >= 0 && (src as usize) < length {
+                            let index = start + src as usize;
+                            out[index] = out[index] + self.tiles[row][col].south_outputs()[0];
+                        }
                     }
                 }
+                self.cycles += 1;
+                self.compute_cycles += 1;
             }
-            self.cycles += 1;
-            self.compute_cycles += 1;
-        }
 
-        for (index, &length) in lengths.iter().enumerate() {
-            let row = index / 2;
-            let col = index % 2;
-            self.tiles[row][col].record_useful((length * 9) as u64);
+            let valid_taps = (9 - k_tile * DIM).min(DIM);
+            for (index, &length) in lengths.iter().enumerate() {
+                let row = index / 2;
+                let col = index % 2;
+                self.tiles[row][col].record_useful((length * valid_taps) as u64);
+            }
         }
     }
 }

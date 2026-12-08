@@ -46,7 +46,7 @@ fn naive_gemm(a: &[i8], b: &[i8], m: usize, n: usize, k: usize) -> Vec<i32> {
 
 fn run_shadow(a: &[i8], b: &[i8], m: usize, n: usize, k: usize) -> (Vec<i32>, VirtualNpu) {
     let mut c = vec![0i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_shadowed(&mut npu, a, b, &mut c, m, n, k);
     (c, npu)
 }
@@ -108,7 +108,7 @@ fn shadow_load_reversal_settles_all_rows() {
             *cell = (r as i8).wrapping_mul(11).wrapping_add(c as i8);
         }
     }
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     assert_eq!(npu.shadow_grid(), [[0i8; DIM]; DIM]);
     npu.load_shadow_tile(&w);
     assert_eq!(npu.shadow_grid(), w);
@@ -118,15 +118,15 @@ fn shadow_load_reversal_settles_all_rows() {
 
 #[test]
 fn compute_load_shadow_matches_compute_but_updates_shadow() {
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     // A single leftmost core: feed it directly through the boundary.
     for _ in 0..DIM {
         npu.step(ControlSignal::LoadWeight, BoundaryIn::default());
     }
     // Explicitly drive one core through both signals with identical inputs.
     // `npu` is only used to keep the test exercising the public array path.
-    let mut a = MacCore::new();
-    let mut b = MacCore::new();
+    let mut a = MacCore::<lodolite::Int8>::new();
+    let mut b = MacCore::<lodolite::Int8>::new();
     a.weight = 5;
     b.weight = 5;
     a.act_latch = 2;
@@ -144,7 +144,7 @@ fn compute_load_shadow_matches_compute_but_updates_shadow() {
 
 #[test]
 fn reset_preserves_weight_and_shadow() {
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let w = tile(&random_bytes(DIM * DIM, 0x0100), DIM, DIM, 0, 0);
     let mut s = [[0i8; DIM]; DIM];
     for (r, row) in s.iter_mut().enumerate() {
@@ -171,7 +171,7 @@ fn reset_preserves_weight_and_shadow() {
 
 #[test]
 fn load_weight_tile_preserves_shadow() {
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let s = tile(&random_bytes(DIM * DIM, 0x0200), DIM, DIM, 0, 0);
     npu.load_shadow_tile(&s);
     let w = tile(&random_bytes(DIM * DIM, 0x0201), DIM, DIM, 0, 0);
@@ -276,11 +276,11 @@ fn shadowed_r1_is_cycle_and_bit_identical_to_streamed() {
     let b = random_bytes(16 * 16, 0x0c01);
 
     let mut c_shadow = vec![0i32; 16 * 16];
-    let mut npu_shadow = VirtualNpu::new();
+    let mut npu_shadow = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_shadowed(&mut npu_shadow, &a, &b, &mut c_shadow, 16, 16, 16);
 
     let mut c_stream = vec![0i32; 16 * 16];
-    let mut npu_stream = VirtualNpu::new();
+    let mut npu_stream = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_streamed(&mut npu_stream, &a, &b, &mut c_stream, 16, 16, 16);
 
     assert_eq!(c_shadow, c_stream);
@@ -334,7 +334,7 @@ fn shadowed_repeated_runs_are_identical_and_not_double_counted() {
     let b = random_bytes(k * n, 0x0f01);
     let expected = naive_gemm(&a, &b, m, n, k);
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let mut first = vec![0i32; m * n];
     gemm_i8_shadowed(&mut npu, &a, &b, &mut first, m, n, k);
     let first_counters = npu.counters();
@@ -364,7 +364,7 @@ fn shadowed_accumulates_into_prefilled_c() {
 
     let mut c: Vec<i32> = (0..m * n).map(|i| (i as i32) * 3 - 400).collect();
     let bias = c.clone();
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_shadowed(&mut npu, &a, &b, &mut c, m, n, k);
     for i in 0..m * n {
         assert_eq!(c[i], base[i] + bias[i], "accumulate at {i}");
@@ -373,7 +373,7 @@ fn shadowed_accumulates_into_prefilled_c() {
 
 #[test]
 fn shadowed_zero_dimensions_are_noops() {
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let mut c = [0i32; 4];
     gemm_i8_shadowed(&mut npu, &[], &[], &mut c, 0, 16, 16);
     gemm_i8_shadowed(&mut npu, &[], &[], &mut c, 16, 0, 16);
@@ -397,7 +397,7 @@ fn adversarial_stream(mid_swap: bool, skip_final: bool) -> Vec<i32> {
     let b1 = vec![1i8; k * n];
     let b2 = vec![2i8; k * n];
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     npu.load_weight_tile(&tile(&b1, n, k, 0, 0));
     npu.reset_datapath();
 
@@ -483,10 +483,10 @@ fn compute_load_shadow_pins_outputs_identically_during_live_stream() {
         }
     }
 
-    let mut plain = VirtualNpu::new();
+    let mut plain = VirtualNpu::<16, lodolite::Int8>::new();
     plain.load_weight_tile(&tile(&b, n, k, 0, 0));
     plain.reset_datapath();
-    let mut overlapped = VirtualNpu::new();
+    let mut overlapped = VirtualNpu::<16, lodolite::Int8>::new();
     overlapped.load_weight_tile(&tile(&b, n, k, 0, 0));
     overlapped.reset_datapath();
 
@@ -563,7 +563,7 @@ fn partial_shadow_feed_does_not_settle() {
         }
     }
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     for t in 0..DIM - 1 {
         let logical = DIM - 1 - t;
         npu.step(
@@ -604,7 +604,7 @@ fn shadow_snapshot_prevents_same_tick_teleport() {
             *cell = ((r as i8).wrapping_mul(17)).wrapping_add(c as i8);
         }
     }
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     npu.load_shadow_tile(&w);
     let before = npu.shadow_grid();
 
@@ -691,7 +691,7 @@ fn partial_next_tiles_zero_fill_shadow_columns_and_rows() {
     let b = random_bytes(k * n, 0x1200);
 
     // Next residency differs only in N: column 0 is real, 1..15 are padding.
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     preload_window(&mut npu, &b, n, k, 0, 1);
     let grid = npu.shadow_grid();
     for (r, row) in grid.iter().enumerate() {
@@ -703,7 +703,7 @@ fn partial_next_tiles_zero_fill_shadow_columns_and_rows() {
 
     // Next residency differs only in K: only logical row 0 (k index 16) is
     // real, so active shadow rows are zero-filled.
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     preload_window(&mut npu, &b, n, k, 1, 0);
     let grid = npu.shadow_grid();
     for (c, &cell) in grid[0].iter().enumerate() {
@@ -751,7 +751,7 @@ fn reset_then_swap_without_stream_promotes_shadow() {
             *shadow_cell = (c as i8).wrapping_mul(5).wrapping_sub(r as i8);
         }
     }
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     npu.load_weight_tile(&active);
     npu.load_shadow_tile(&shadow);
     npu.reset_datapath();
@@ -773,7 +773,7 @@ fn shadow_grid_starts_zero_and_holds_next_tile_after_preload() {
     let first = tile(&b, n, k, 0, 0);
     let next = tile(&b, n, k, 0, 1);
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     assert_eq!(npu.shadow_grid(), [[0i8; DIM]; DIM]);
 
     npu.load_weight_tile(&first);

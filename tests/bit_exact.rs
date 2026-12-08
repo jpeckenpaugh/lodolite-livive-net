@@ -61,7 +61,7 @@ fn naive_conv(img: &[i8], kernel: &[i8; 9], h: usize, w: usize) -> Vec<i32> {
 
 fn run_gemm(a: &[i8], b: &[i8], m: usize, n: usize, k: usize) -> (Vec<i32>, VirtualNpu) {
     let mut c = vec![0i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8(&mut npu, a, b, &mut c, m, n, k);
     (c, npu)
 }
@@ -195,7 +195,7 @@ fn conv_cycle_counts_64_square() {
     let img = random_bytes(64 * 64, 51);
     let kernel = [1i8, -2, 3, -4, 5, -6, 7, -8, 9];
     let mut out = vec![0i32; 62 * 62];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3(&mut npu, &img, &kernel, &mut out, 64, 64);
     let counters = npu.counters();
     let tiles = 241u64;
@@ -213,7 +213,7 @@ fn conv_matches_naive_64_square() {
     let kernel = [1i8, -2, 3, -4, 5, -6, 7, -8, 9];
     let expected = naive_conv(&img, &kernel, 64, 64);
     let mut out = vec![0i32; 62 * 62];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3(&mut npu, &img, &kernel, &mut out, 64, 64);
     assert_eq!(out.len(), expected.len());
     for (index, (got, want)) in out.iter().zip(expected.iter()).enumerate() {
@@ -227,7 +227,7 @@ fn conv_matches_naive_tiny_image() {
     let kernel = [-128i8, 127, 0, 3, -3, 9, -9, 1, 2];
     let expected = naive_conv(&img, &kernel, 4, 5);
     let mut out = vec![0i32; 2 * 3];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3(&mut npu, &img, &kernel, &mut out, 4, 5);
     assert_eq!(out, expected);
 }
@@ -235,7 +235,7 @@ fn conv_matches_naive_tiny_image() {
 #[test]
 fn conv_small_images_are_noops() {
     let kernel = [1i8; 9];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let mut out = [0i32; 4];
     conv3x3(&mut npu, &[1, 2, 3, 4], &kernel, &mut out, 2, 2);
     assert_eq!(out, [0; 4]);
@@ -255,7 +255,7 @@ fn array_skew_deskew_matches_reference() {
         }
     }
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     npu.load_weight_tile(&weight);
 
     let mut actual = [[0i32; DIM]; DIM];
@@ -295,7 +295,7 @@ fn snapshot_prevents_west_activation_teleport() {
     // If `step` read already-committed neighbours, a row's activation would
     // ripple across all 16 columns in a single tick. With the mandated
     // snapshot only column 0 may see the west boundary input.
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let mut weights = [[1i8; DIM]; DIM];
     weights[0][0] = 1;
     npu.load_weight_tile(&weights);
@@ -321,7 +321,7 @@ fn snapshot_prevents_north_psum_teleport() {
     // With a snapshot, row 0's fresh psum must not be visible to row 1 on the
     // same tick. Without it, row 1 (west activation 0) would inherit row 0's
     // product.
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let weights = [[1i8; DIM]; DIM];
     npu.load_weight_tile(&weights);
     npu.reset_datapath();
@@ -344,7 +344,7 @@ fn weight_load_holds_logical_matrix_not_transpose() {
             *cell = ((r as i32 * 37 - c as i32 * 11 + 5) % 251 - 125) as i8;
         }
     }
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     npu.load_weight_tile(&w);
     for (r, row) in w.iter().enumerate() {
         for (c, &expected) in row.iter().enumerate() {
@@ -363,7 +363,7 @@ fn reset_datapath_clears_state_but_keeps_weights() {
             *cell = (r as i8).wrapping_mul(3).wrapping_add(c as i8);
         }
     }
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     npu.load_weight_tile(&w);
     let mut input = BoundaryIn::default();
     input.west[0] = 9;
@@ -389,7 +389,7 @@ fn repeated_gemm_on_same_npu_is_identical() {
     let b = random_bytes(k * n, 0x5eee);
     let expected = naive_gemm(&a, &b, m, n, k);
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     for _ in 0..3 {
         let mut c = vec![0i32; m * n];
         gemm_i8(&mut npu, &a, &b, &mut c, m, n, k);
@@ -509,7 +509,7 @@ fn gemm_accumulates_into_prefilled_c() {
 
     let mut c: Vec<i32> = (0..m * n).map(|i| (i as i32) * 7 - 500).collect();
     let bias = c.clone();
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8(&mut npu, &a, &b, &mut c, m, n, k);
     for i in 0..m * n {
         assert_eq!(c[i], base[i] + bias[i], "accumulate at {i}");
@@ -530,7 +530,7 @@ fn conv_non_square_and_minimal_images() {
         let img = random_bytes(h * w, seed);
         let expected = naive_conv(&img, &kernel, h, w);
         let mut out = vec![0i32; (h - 2) * (w - 2)];
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
         conv3x3(&mut npu, &img, &kernel, &mut out, h, w);
         assert_eq!(out, expected, "conv {h}x{w}");
         assert_eq!(npu.counters().useful_macs, ((h - 2) * (w - 2) * 9) as u64);
@@ -542,7 +542,7 @@ fn metrics_are_physically_bounded() {
     let img = random_bytes(64 * 64, 601);
     let kernel = [1i8, -2, 3, -4, 5, -6, 7, -8, 9];
     let mut out = vec![0i32; 62 * 62];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3(&mut npu, &img, &kernel, &mut out, 64, 64);
     let counters = npu.counters();
     assert_eq!(counters.raw_macs, counters.total_cycles * 256);

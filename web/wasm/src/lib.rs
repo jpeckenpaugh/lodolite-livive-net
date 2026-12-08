@@ -10,7 +10,8 @@
 use core::cell::UnsafeCell;
 
 use lodolite::{
-    conv3x3, conv3x3_streamed, gemm_i8, gemm_i8_shadowed, gemm_i8_streamed, VirtualNpu,
+    conv3x3, conv3x3_streamed, gemm_i8, gemm_i8_shadowed, gemm_i8_streamed, Int16, Int2, Int4,
+    Int8, Precision, PrecisionKind, Ternary, VirtualNpu,
 };
 use tiny_benchmark::forward::{argmax, step, Backend, State};
 use tiny_benchmark::pack::PackedModel;
@@ -60,6 +61,8 @@ struct Machine {
     error: u32,
     stats: [f64; 8],
     bench_stats: [f64; 8],
+    dim: u32,
+    precision: PrecisionKind,
 }
 
 impl Machine {
@@ -68,7 +71,7 @@ impl Machine {
             weights: None,
             packed: None,
             state: None,
-            npu: VirtualNpu::new(),
+            npu: VirtualNpu::<16, Int8>::new(),
             prompt: [0; PROMPT_CAP],
             prompt_len: 0,
             prompt_index: 0,
@@ -82,6 +85,8 @@ impl Machine {
             error: 0,
             stats: [0.0; 8],
             bench_stats: [0.0; 8],
+            dim: 16,
+            precision: PrecisionKind::Int8,
         }
     }
 }
@@ -330,7 +335,7 @@ fn do_bench_gemm(mode: u32, m: usize, n: usize, k: usize) -> i32 {
     let a = random_bytes(m * k, seed);
     let b = random_bytes(k * n, seed ^ 0xA5A5_A5A5_A5A5_A5A5);
     let mut c = vec![0_i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, Int8>::new();
     match mode {
         0 => gemm_i8(&mut npu, &a, &b, &mut c, m, n, k),
         1 => gemm_i8_streamed(&mut npu, &a, &b, &mut c, m, n, k),
@@ -353,7 +358,7 @@ fn do_bench_conv(mode: u32, h: usize, w: usize) -> i32 {
     let mut kernel = [0_i8; 9];
     kernel.copy_from_slice(&taps);
     let mut out = vec![0_i32; (h - 2) * (w - 2)];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, Int8>::new();
     match mode {
         0 => conv3x3(&mut npu, &img, &kernel, &mut out, h, w),
         _ => conv3x3_streamed(&mut npu, &img, &kernel, &mut out, h, w),
@@ -451,6 +456,103 @@ pub extern "C" fn lodolite_reset() -> i32 {
 // Native tests. Run with TINY_BIN set, e.g.
 //   TINY_BIN=/path/to/TINY.BIN cargo test --release -- --test-threads=1
 // ---------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn lodolite_set_dim(dim: u32) -> u32 {
+    if matches!(dim, 4 | 8 | 16 | 32 | 64) {
+        machine().dim = dim;
+        0
+    } else {
+        1
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn lodolite_get_dim() -> u32 {
+    machine().dim
+}
+
+#[no_mangle]
+pub extern "C" fn lodolite_set_precision(prec: u32) -> u32 {
+    let kind = match prec {
+        0 => PrecisionKind::Int2,
+        1 => PrecisionKind::Ternary,
+        2 => PrecisionKind::Int4,
+        3 => PrecisionKind::Int8,
+        4 => PrecisionKind::Int16,
+        _ => return 1,
+    };
+    machine().precision = kind;
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn lodolite_get_precision() -> u32 {
+    match machine().precision {
+        PrecisionKind::Int2 => 0,
+        PrecisionKind::Ternary => 1,
+        PrecisionKind::Int4 => 2,
+        PrecisionKind::Int8 => 3,
+        PrecisionKind::Int16 => 4,
+    }
+}
+
+/// Packed weight bytes loaded by the most recent
+/// [`lodolite_run_scaled_gemm`] call (zero before the first call).
+#[no_mangle]
+pub extern "C" fn lodolite_weight_bytes_loaded() -> f64 {
+    machine().bench_stats[4]
+}
+
+fn run_scaled_tile<const DIM: usize, P: Precision>(m: usize, k: usize, n: usize) -> [f64; 8] {
+    let mut npu = VirtualNpu::<DIM, P>::new();
+    let w = [[P::clamp(1); DIM]; DIM];
+    npu.load_weight_tile(&w);
+    npu.reset_datapath();
+    for _ in 0..VirtualNpu::<DIM, P>::COMPUTE_CYCLES {
+        npu.step(
+            lodolite::ControlSignal::Compute,
+            lodolite::BoundaryIn::default(),
+        );
+    }
+    npu.record_useful((m * k * n) as u64);
+    let c = npu.counters();
+    [
+        c.load_cycles as f64,
+        c.compute_cycles as f64,
+        c.total_cycles as f64,
+        c.useful_macs as f64,
+        c.weight_bytes_loaded as f64,
+        VirtualNpu::<DIM, P>::MACS_PER_CYCLE as f64,
+        npu.utilization_ppm() as f64 / 10_000.0,
+        npu.compute_utilization_ppm() as f64 / 10_000.0,
+    ]
+}
+
+fn dispatch_dim<P: Precision>(dim: u32, m: usize, k: usize, n: usize) -> [f64; 8] {
+    match dim {
+        4 => run_scaled_tile::<4, P>(m, k, n),
+        8 => run_scaled_tile::<8, P>(m, k, n),
+        16 => run_scaled_tile::<16, P>(m, k, n),
+        32 => run_scaled_tile::<32, P>(m, k, n),
+        64 => run_scaled_tile::<64, P>(m, k, n),
+        _ => [0.0; 8],
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn lodolite_run_scaled_gemm(m: u32, k: u32, n: u32) -> u32 {
+    let st = machine();
+    let (m, k, n) = (m as usize, k as usize, n as usize);
+    st.bench_stats = match st.precision {
+        PrecisionKind::Int2 => dispatch_dim::<Int2>(st.dim, m, k, n),
+        PrecisionKind::Ternary => dispatch_dim::<Ternary>(st.dim, m, k, n),
+        PrecisionKind::Int4 => dispatch_dim::<Int4>(st.dim, m, k, n),
+        PrecisionKind::Int8 => dispatch_dim::<Int8>(st.dim, m, k, n),
+        PrecisionKind::Int16 => dispatch_dim::<Int16>(st.dim, m, k, n),
+    };
+    0
+}
 
 #[cfg(test)]
 mod tests {

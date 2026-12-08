@@ -71,11 +71,14 @@ Override with `TINY_BIN=...`, `SCENARIOS=...`, or `FACTS=...`.
 
 ## Public constants
 
-These are defined once in `src/lib.rs` and re-used everywhere else.
+These are defined once in `src/lib.rs` and remain the defaults for a 16 × 16
+INT8 array. Since v3, each `VirtualNpu<DIM, P>` exposes the same values as
+associated constants for its own dimensions (`VirtualNpu::<DIM, P>::LOAD_CYCLES`,
+etc.), and those are authoritative for non-default instances.
 
 | Constant | Value | Meaning |
 |---|---:|---|
-| `DIM` | 16 | Edge length of the square array (rows and columns) |
+| `DIM` | 16 | Default edge length of the square array (rows and columns) |
 | `CLOCK_HZ` | 500,000,000 | Virtual clock frequency (500 MHz) |
 | `CYCLE_NS` | 2.0 | Nanoseconds per virtual cycle |
 | `MACS_PER_CYCLE` | 256 | Raw array MACs per tick (`DIM * DIM`) |
@@ -87,9 +90,11 @@ These are defined once in `src/lib.rs` and re-used everywhere else.
 
 ## Architecture
 
-The simulated NPU is a 16 × 16 grid of identical 8-byte `MacCore` finite-state
-machines. Each core holds an INT8 activation latch, a stationary INT8 weight, a
-shadow INT8 weight, and an `i32` partial-sum accumulator.
+The default simulated NPU is a 16 × 16 grid of identical `MacCore`
+finite-state machines. Since v3 the grid is `DIM × DIM` and generic over
+precision; the default `MacCore<Int8>` is 8 bytes and holds an INT8 activation
+latch, a stationary INT8 weight, a shadow INT8 weight, and an `i32` partial-sum
+accumulator.
 
 - **Array row = reduction index `k`; column = output channel `n`.** Core
   `(k, n)` parks weight `B[k][n]` and the array computes
@@ -287,12 +292,47 @@ effective GMAC/s, median simulator µs, and speedup versus single-tile
 streaming. It validates every output and asserts every counter tuple before
 timing, then prints the trade-off note above.
 
+### v3 — Scalable dimensions and precisions
+
+v3 makes the core types generic without changing the default behavior:
+
+```rust
+MacCore<P: Precision = Int8>
+VirtualNpu<const DIM: usize = 16, P: Precision = Int8>
+LodoliteMesh<const ROWS: usize, const COLS: usize, const DIM: usize = 16, P: Precision = Int8>
+BoundaryIn<const DIM: usize = 16, P: Precision = Int8>
+```
+
+`DIM` may be `4, 8, 16, 32, 64`; the five precisions are INT2, Ternary, INT4,
+INT8, and INT16. Element/accumulator registers come from the `Precision` trait
+(`i8`/`i32` for the first four, `i16`/`i64` for INT16), and weight-load bandwidth
+is modeled through `Counters::weight_bytes_loaded` using packed element size.
+
+All five scheduler entry points (`gemm_i8`, `gemm_i8_streamed`,
+`gemm_i8_shadowed`, `conv3x3`, `conv3x3_streamed`) are generic over `DIM` and
+`P`; the historical `_i8` names are retained. Cycle formulas generalize
+directly: one tile load is `DIM`, a tiled compute is `3*DIM - 1`, a streamed
+residency is `M + 2*DIM - 1`, and the mesh K-chain stagger is `DIM + 1`. At
+`DIM = 16` every figure reduces to the v1/v2 values above, and the existing
+exact-cycle tests are unchanged.
+
+For `DIM < 9` a 3 × 3 convolution is processed as `ceil(9 / DIM)` K residencies
+(4 at DIM 4, 2 at DIM 8) so all nine taps fit; `DIM >= 9` remains a single
+residency. `VirtualNpu::step` uses an in-place reverse sweep instead of a
+whole-grid snapshot, preserving two-phase semantics while keeping the
+`64 × 64` stack footprint bounded.
+
+`tests/scaling.rs` covers every precision at every supported DIM through the
+tiled, streamed, and shadowed GEMM and convolution paths, plus mesh parity at
+non-default dimensions; `docs/DECISIONS.md` §12 is the authoritative contract.
+
 ## Live browser demo
 
 <https://lodolite.livive.net/> runs the simulator in the browser via raw
 WebAssembly (`web/`). The Tiny 2.1 panel streams a prompt/answer with the linear
 layers on `lodolite`; the microbenchmark panel runs shadowed GEMM and tiled
-convolution live. Model and scenario data are fetched from
+convolution live, and the scaled panel runs a single load/compute tile at a
+selectable array size (4–64) and precision (INT2–INT16). Model and scenario data are fetched from
 `tiny.livive.net` at runtime and are not committed. Virtual cycles are shown
 separately from noisy browser wall-clock. Build with `web/build.sh`; see
 `docs/WEB_DEMO.md`.

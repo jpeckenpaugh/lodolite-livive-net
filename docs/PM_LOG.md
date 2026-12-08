@@ -134,3 +134,26 @@ This log is durable; do not rewrite history, append entries.
   https://lodolite.livive.net/: new page served, WASM/model/scenarios load,
   France exact (2,859,006 cycles / 5,718.012 µs / 21,909,312 MACs / 3.11% /
   2.99%), 4 bench rows PASS, console clean.
+
+## 2026-12-08 — v3 scaling implemented
+
+- Scope: parameterized array edge lengths (`4/8/16/32/64`) and five precisions
+  (INT2, Ternary, INT4, INT8, INT16). INT2 and INT16 were added beyond the
+  original SOW during implementation and accepted. `docs/SOW-SCALING.md`
+  corrected to the actual `3*DIM - 1` tile-compute formula.
+- Core: `MacCore<P>`, `VirtualNpu<DIM,P>`, `BoundaryIn<DIM,P>`, `CoreState<P>`,
+  and `LodoliteMesh<ROWS,COLS,DIM,P>`; per-instance cycle constants;
+  `Counters::weight_bytes_loaded`; new `src/precision.rs`. The array `step()`
+  uses an in-place reverse sweep instead of a whole-grid snapshot so `DIM=64`
+  stays stack-safe.
+- Drivers: all five scheduler entry points and both mesh drivers are generic.
+  Historical `_i8` names retained. Convolution at `DIM < 9` is split into
+  `ceil(9/DIM)` K residencies.
+- Browser: rebuilt WASM (61,605 B) and added array-size/precision selectors plus
+  a scaled-tile control. Committed artifact passes `web/build.sh --check`.
+- Verification: `cargo fmt --check`, Clippy `-D warnings`, all 135 tests, native
+  and `wasm32-unknown-unknown` builds, `web/build.sh --check`, and `make check`
+  pass. `node web/smoke.mjs` reports unchanged France and legacy benchmark
+  tuples.
+- State: committed as the v3 scaling milestone; live deployment verification
+  follows. No known blockers.

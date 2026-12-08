@@ -100,7 +100,7 @@ fn check_synthetic(label: &str, m: usize, n: usize, k: usize, seed: u64) -> Resu
     let b = random_bytes(k * n, seed + 1);
     let expected = naive_gemm(&a, &b, m, n, k);
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let mut c = vec![0_i32; m * n];
     gemm_i8_shadowed(&mut npu, &a, &b, &mut c, m, n, k);
 
@@ -138,7 +138,7 @@ fn check_real(
         }
     }
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let actual = packed.raw_gemm(&a, m, &mut npu);
     if actual != expected {
         return Err(format!("{label}: packed GEMM differs from source table"));

@@ -58,6 +58,8 @@ impl ControlSignal {
     }
 }
 
+use crate::precision::{Int8, Precision};
+
 /// One weight-stationary multiply-accumulate processing element.
 ///
 /// Register layout (8 bytes total):
@@ -74,34 +76,34 @@ impl ControlSignal {
 /// a K=32 chain of two arrays reaches `32 * 128 * 128 = 524_288`; both fit
 /// comfortably in `i32`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MacCore {
+pub struct MacCore<P: Precision = Int8> {
     /// Activation latched from the west neighbor (or west boundary).
-    pub act_latch: i8,
+    pub act_latch: P::Elem,
     /// Stationary weight latched from the north neighbor (or north boundary).
-    pub weight: i8,
+    pub weight: P::Elem,
     /// Shadow weight, promoted to `weight` by [`ControlSignal::SwapWeight`].
-    pub shadow_weight: i8,
+    pub shadow_weight: P::Elem,
     /// Partial-sum accumulator; also the value read by the south neighbor.
-    pub psum: i32,
+    pub psum: P::Acc,
 }
 
-impl MacCore {
+impl<P: Precision> MacCore<P> {
     /// Creates a core with all registers zeroed.
     ///
     /// Zero weights are valid: there is no per-core `loaded` flag.
     pub const fn new() -> Self {
         Self {
-            act_latch: 0,
-            weight: 0,
-            shadow_weight: 0,
-            psum: 0,
+            act_latch: P::ZERO,
+            weight: P::ZERO,
+            shadow_weight: P::ZERO,
+            psum: P::ZERO_ACC,
         }
     }
 
     /// Advances the core by one v1-compatible finite-state-machine tick.
     ///
     /// This is a wrapper around [`MacCore::tick_with_shadow`] with
-    /// `north_shadow = 0`. It `debug_assert!`s that `ctrl` is not a shadow
+    /// `north_shadow = P::ZERO`. It `debug_assert!`s that `ctrl` is not a shadow
     /// variant; release builds do not panic.
     ///
     /// Per-signal semantics for the v1 signals:
@@ -110,11 +112,17 @@ impl MacCore {
     /// - [`ControlSignal::LoadWeight`]: `weight = north_weight`; `act_latch`
     ///   and `psum` are unchanged.
     /// - [`ControlSignal::Compute`]: `act_latch = west_act` and
-    ///   `psum = north_psum + west_act as i32 * weight as i32`.
+    ///   `psum = north_psum + west_act * weight`.
     #[inline]
-    pub fn tick(&mut self, ctrl: ControlSignal, west_act: i8, north_psum: i32, north_weight: i8) {
+    pub fn tick(
+        &mut self,
+        ctrl: ControlSignal,
+        west_act: P::Elem,
+        north_psum: P::Acc,
+        north_weight: P::Elem,
+    ) {
         debug_assert!(!ctrl.is_shadow(), "v1 tick called with a shadow signal");
-        self.tick_with_shadow(ctrl, west_act, north_psum, north_weight, 0);
+        self.tick_with_shadow(ctrl, west_act, north_psum, north_weight, P::ZERO);
     }
 
     /// Advances the core by one full finite-state-machine tick.
@@ -128,7 +136,7 @@ impl MacCore {
     /// - [`ControlSignal::LoadShadow`]: `shadow_weight = north_shadow`;
     ///   everything else is unchanged.
     /// - [`ControlSignal::Compute`]: `act_latch = west_act` and
-    ///   `psum = north_psum + west_act as i32 * weight as i32`.
+    ///   `psum = north_psum + west_act * weight`.
     /// - [`ControlSignal::ComputeLoadShadow`]: as `Compute`, and additionally
     ///   `shadow_weight = north_shadow`.
     /// - [`ControlSignal::SwapWeight`]: `weight = shadow_weight`; everything
@@ -137,10 +145,10 @@ impl MacCore {
     pub fn tick_with_shadow(
         &mut self,
         ctrl: ControlSignal,
-        west_act: i8,
-        north_psum: i32,
-        north_weight: i8,
-        north_shadow: i8,
+        west_act: P::Elem,
+        north_psum: P::Acc,
+        north_weight: P::Elem,
+        north_shadow: P::Elem,
     ) {
         match ctrl {
             ControlSignal::Stall => {}
@@ -152,11 +160,11 @@ impl MacCore {
             }
             ControlSignal::Compute => {
                 self.act_latch = west_act;
-                self.psum = north_psum + (west_act as i32) * (self.weight as i32);
+                self.psum = P::mac(north_psum, west_act, self.weight);
             }
             ControlSignal::ComputeLoadShadow => {
                 self.act_latch = west_act;
-                self.psum = north_psum + (west_act as i32) * (self.weight as i32);
+                self.psum = P::mac(north_psum, west_act, self.weight);
                 self.shadow_weight = north_shadow;
             }
             ControlSignal::SwapWeight => {
@@ -173,7 +181,7 @@ mod tests {
 
     #[test]
     fn compute_accumulates() {
-        let mut core = MacCore::new();
+        let mut core = MacCore::<Int8>::new();
         core.weight = 3;
         core.tick(ControlSignal::Compute, 4, 10, 0);
         assert_eq!(core.act_latch, 4);
@@ -184,7 +192,7 @@ mod tests {
 
     #[test]
     fn load_weight_shifts_only_weight() {
-        let mut core = MacCore {
+        let mut core = MacCore::<Int8> {
             act_latch: 7,
             weight: 1,
             shadow_weight: 5,
@@ -199,7 +207,7 @@ mod tests {
 
     #[test]
     fn stall_freezes_all_registers() {
-        let mut core = MacCore {
+        let mut core = MacCore::<Int8> {
             act_latch: 7,
             weight: 1,
             shadow_weight: 3,
@@ -212,7 +220,7 @@ mod tests {
 
     #[test]
     fn zero_weight_is_valid() {
-        let mut core = MacCore::new();
+        let mut core = MacCore::<Int8>::new();
         core.tick(ControlSignal::Compute, 127, 5, 0);
         assert_eq!(core.weight, 0);
         assert_eq!(core.psum, 5);
@@ -241,7 +249,7 @@ mod tests {
 
     #[test]
     fn load_shadow_shifts_only_shadow() {
-        let mut core = MacCore {
+        let mut core = MacCore::<Int8> {
             act_latch: 7,
             weight: 1,
             shadow_weight: 5,
@@ -256,7 +264,7 @@ mod tests {
 
     #[test]
     fn compute_load_shadow_computes_and_updates_shadow() {
-        let mut core = MacCore {
+        let mut core = MacCore::<Int8> {
             act_latch: 1,
             weight: 3,
             shadow_weight: 5,
@@ -271,13 +279,13 @@ mod tests {
 
     #[test]
     fn compute_load_shadow_matches_compute_on_visible_registers() {
-        let mut plain = MacCore {
+        let mut plain = MacCore::<Int8> {
             act_latch: 1,
             weight: -7,
             shadow_weight: 0,
             psum: 13,
         };
-        let mut shadow = MacCore {
+        let mut shadow = MacCore::<Int8> {
             act_latch: 1,
             weight: -7,
             shadow_weight: 0,
@@ -293,7 +301,7 @@ mod tests {
 
     #[test]
     fn swap_weight_promotes_shadow_only() {
-        let mut core = MacCore {
+        let mut core = MacCore::<Int8> {
             act_latch: 7,
             weight: 1,
             shadow_weight: -12,
@@ -308,7 +316,7 @@ mod tests {
 
     #[test]
     fn stall_does_not_change_shadow() {
-        let mut core = MacCore {
+        let mut core = MacCore::<Int8> {
             act_latch: 7,
             weight: 1,
             shadow_weight: 5,

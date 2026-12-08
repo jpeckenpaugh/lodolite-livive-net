@@ -25,9 +25,9 @@
 //! ## Example
 //!
 //! ```
-//! use lodolite::{ControlSignal, MacCore};
+//! use lodolite::{ControlSignal, Int8, MacCore};
 //!
-//! let mut core = MacCore::new();
+//! let mut core = MacCore::<Int8>::new();
 //! core.weight = 3;
 //! core.tick(ControlSignal::Compute, 4, 0, 0);
 //! assert_eq!(core.psum, 12);
@@ -45,11 +45,13 @@
 pub mod array;
 pub mod mac;
 pub mod mesh;
+pub mod precision;
 pub mod scheduler;
 
 pub use array::{BoundaryIn, CoreState, Counters, VirtualNpu};
 pub use mac::{ControlSignal, MacCore};
 pub use mesh::{LodoliteMesh, MeshCounters};
+pub use precision::{Int16, Int2, Int4, Int8, Precision, PrecisionKind, Ternary};
 pub use scheduler::{conv3x3, conv3x3_streamed, gemm_i8, gemm_i8_shadowed, gemm_i8_streamed};
 
 /// Edge length of the square systolic array (rows and columns).

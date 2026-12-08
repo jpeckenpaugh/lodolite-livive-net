@@ -6,41 +6,52 @@
 //! register from the snapshot only.
 
 use crate::mac::{ControlSignal, MacCore};
-use crate::{CYCLE_NS, DIM, MACS_PER_CYCLE};
+use crate::precision::{Int8, Precision};
+use crate::CYCLE_NS;
 
 /// Boundary inputs presented to the north and west edges of the array.
 ///
 /// `west[k]` feeds array row `k` (the reduction index); `weight_north[n]`
 /// feeds array column `n` (the output channel); `north_psum[n]` supplies the
 /// incoming partial sum for column `n` at the north edge (row 0).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BoundaryIn {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundaryIn<const DIM: usize = 16, P: Precision = Int8> {
     /// Activations entering the west edge, indexed by array row (`k`).
-    pub west: [i8; DIM],
+    pub west: [P::Elem; DIM],
     /// Weights entering the north edge, indexed by array column (`n`).
-    pub weight_north: [i8; DIM],
+    pub weight_north: [P::Elem; DIM],
     /// Partial sums entering the north edge, indexed by array column (`n`).
     ///
     /// Row 0 adds `north_psum[n]` on compute signals instead of starting from
     /// zero. This is how a second tile is chained below a first one in a
     /// K-split mesh. Non-compute signals ignore this field. Leaving it zero
     /// reproduces the standalone-array behavior exactly.
-    pub north_psum: [i32; DIM],
+    pub north_psum: [P::Acc; DIM],
+}
+
+impl<const DIM: usize, P: Precision> Default for BoundaryIn<DIM, P> {
+    fn default() -> Self {
+        Self {
+            west: [P::ZERO; DIM],
+            weight_north: [P::ZERO; DIM],
+            north_psum: [P::ZERO_ACC; DIM],
+        }
+    }
 }
 
 /// Read-only snapshot of a single core's registers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CoreState {
+pub struct CoreState<P: Precision = Int8> {
     /// Array row (`k`, the reduction index).
     pub row: usize,
     /// Array column (`n`, the output channel).
     pub col: usize,
     /// Latched western activation.
-    pub act_latch: i8,
+    pub act_latch: P::Elem,
     /// Stationary weight.
-    pub weight: i8,
+    pub weight: P::Elem,
     /// Partial-sum accumulator.
-    pub psum: i32,
+    pub psum: P::Acc,
 }
 
 /// Cumulative telemetry counters. All counters are 64-bit and never reset
@@ -64,26 +75,41 @@ pub struct Counters {
     /// MAC operations reported as useful by the caller via
     /// [`VirtualNpu::record_useful`].
     pub useful_macs: u64,
+    /// Packed weight bytes shifted into the array during `LoadWeight` / `LoadShadow` ticks.
+    pub weight_bytes_loaded: u64,
 }
 
-/// A cycle-accurate `16 × 16` weight-stationary `INT8` systolic array.
+/// A cycle-accurate `DIM × DIM` weight-stationary systolic array.
 ///
-/// The grid is roughly 2 KiB and lives entirely on the stack or in `.bss`; the
-/// simulation performs no heap allocation.
-pub struct VirtualNpu {
-    cores: [[MacCore; DIM]; DIM],
-    south_out: [i32; DIM],
-    east_out: [i8; DIM],
+/// The grid lives entirely on the stack or in `.bss`; the simulation performs
+/// no heap allocation.
+pub struct VirtualNpu<const DIM: usize = 16, P: Precision = Int8> {
+    cores: [[MacCore<P>; DIM]; DIM],
+    south_out: [P::Acc; DIM],
+    east_out: [P::Elem; DIM],
     counters: Counters,
 }
 
-impl VirtualNpu {
+impl<const DIM: usize, P: Precision> VirtualNpu<DIM, P> {
+    /// Edge length of this array.
+    pub const DIM: usize = DIM;
+    /// Raw multiply-accumulate operations per cycle (`DIM * DIM`).
+    pub const MACS_PER_CYCLE: u64 = (DIM * DIM) as u64;
+    /// Cycles required to shift a full weight tile into the array (`DIM`).
+    pub const LOAD_CYCLES: u64 = DIM as u64;
+    /// Pipeline fill cycles for one compute wave (`DIM - 1`).
+    pub const FILL_CYCLES: u64 = (DIM - 1) as u64;
+    /// Compute ticks for one tile, including the output-pin stage (`3 * DIM - 1`).
+    pub const COMPUTE_CYCLES: u64 = (3 * DIM - 1) as u64;
+    /// Total ticks for one tile including weight load (`4 * DIM - 1`).
+    pub const TILE_TOTAL_CYCLES: u64 = (4 * DIM - 1) as u64;
+
     /// Creates an array with all cores, outputs, and counters zeroed.
     pub const fn new() -> Self {
         Self {
             cores: [[MacCore::new(); DIM]; DIM],
-            south_out: [0; DIM],
-            east_out: [0; DIM],
+            south_out: [P::ZERO_ACC; DIM],
+            east_out: [P::ZERO; DIM],
             counters: Counters {
                 total_cycles: 0,
                 load_cycles: 0,
@@ -91,6 +117,7 @@ impl VirtualNpu {
                 stall_cycles: 0,
                 raw_macs: 0,
                 useful_macs: 0,
+                weight_bytes_loaded: 0,
             },
         }
     }
@@ -119,34 +146,46 @@ impl VirtualNpu {
     /// Each call increments [`Counters::total_cycles`], exactly one of
     /// [`Counters::load_cycles`], [`Counters::compute_cycles`], or
     /// [`Counters::stall_cycles`], and adds `256` to [`Counters::raw_macs`].
-    pub fn step(&mut self, ctrl: ControlSignal, input: BoundaryIn) {
-        // Phase 1: combinational snapshot of every output latch.
-        let snap = self.cores;
+    pub fn step(&mut self, ctrl: ControlSignal, input: BoundaryIn<DIM, P>) {
+        if ctrl.is_compute() {
+            // Output-pin stage: read the pre-edge bottom-row accumulator before
+            // the in-place reverse sweep overwrites `self.cores[DIM - 1]`.
+            for (out, src) in self.south_out.iter_mut().zip(self.cores[DIM - 1].iter()) {
+                *out = src.psum;
+            }
+        }
 
-        // Phase 2: synchronous clock edge, reading only `snap` + `input`.
-        for (r, snap_row) in snap.iter().enumerate() {
-            let north_row = if r == 0 { None } else { Some(&snap[r - 1]) };
-            for (c, core) in self.cores[r].iter_mut().enumerate() {
+        // In-place reverse sweep (bottom-to-top, right-to-left) preserves
+        // strict two-phase synchronous semantics without a stack-allocated
+        // grid snapshot, keeping `DIM = 64` safe on WASM/embedded stacks.
+        for r in (0..DIM).rev() {
+            for c in (0..DIM).rev() {
                 let west_act = if c == 0 {
                     input.west[r]
                 } else {
-                    snap_row[c - 1].act_latch
+                    self.cores[r][c - 1].act_latch
                 };
-                let north_psum = north_row.map_or(input.north_psum[c], |row| row[c].psum);
-                let north_weight = north_row.map_or(input.weight_north[c], |row| row[c].weight);
-                let north_shadow =
-                    north_row.map_or(input.weight_north[c], |row| row[c].shadow_weight);
-                core.tick_with_shadow(ctrl, west_act, north_psum, north_weight, north_shadow);
+                let (north_psum, north_weight, north_shadow) = if r == 0 {
+                    (
+                        input.north_psum[c],
+                        input.weight_north[c],
+                        input.weight_north[c],
+                    )
+                } else {
+                    let north = &self.cores[r - 1][c];
+                    (north.psum, north.weight, north.shadow_weight)
+                };
+                self.cores[r][c].tick_with_shadow(
+                    ctrl,
+                    west_act,
+                    north_psum,
+                    north_weight,
+                    north_shadow,
+                );
             }
         }
 
         if ctrl.is_compute() {
-            // Output-pin stage: read the pre-edge row-15 accumulator, which is
-            // why a tile needs a 47th compute tick. `ComputeLoadShadow` is a
-            // compute tick and must drive this stage too.
-            for (out, src) in self.south_out.iter_mut().zip(snap[DIM - 1].iter()) {
-                *out = src.psum;
-            }
             for (out, row) in self.east_out.iter_mut().zip(self.cores.iter()) {
                 *out = row[DIM - 1].act_latch;
             }
@@ -155,26 +194,30 @@ impl VirtualNpu {
         self.counters.total_cycles += 1;
         match ctrl {
             ControlSignal::Stall => self.counters.stall_cycles += 1,
-            ControlSignal::LoadWeight | ControlSignal::LoadShadow | ControlSignal::SwapWeight => {
+            ControlSignal::LoadWeight | ControlSignal::LoadShadow => {
+                self.counters.load_cycles += 1;
+                self.counters.weight_bytes_loaded += P::packed_bytes(DIM);
+            }
+            ControlSignal::SwapWeight => {
                 self.counters.load_cycles += 1;
             }
             ControlSignal::Compute | ControlSignal::ComputeLoadShadow => {
                 self.counters.compute_cycles += 1;
             }
         }
-        self.counters.raw_macs += MACS_PER_CYCLE;
+        self.counters.raw_macs += Self::MACS_PER_CYCLE;
     }
 
     /// Returns the south output-pin register.
     ///
     /// After a compute tick `t`, index `n` holds `C[m][n]` for
     /// `m = t - DIM - n` whenever `0 <= m < DIM` (the deskew rule).
-    pub fn south_outputs(&self) -> [i32; DIM] {
+    pub fn south_outputs(&self) -> [P::Acc; DIM] {
         self.south_out
     }
 
     /// Returns the east edge activation latches (debug/observability only).
-    pub fn east_outputs(&self) -> [i8; DIM] {
+    pub fn east_outputs(&self) -> [P::Elem; DIM] {
         self.east_out
     }
 
@@ -183,7 +226,7 @@ impl VirtualNpu {
     /// # Panics
     ///
     /// Panics if `row >= DIM` or `col >= DIM`.
-    pub fn core_state(&self, row: usize, col: usize) -> CoreState {
+    pub fn core_state(&self, row: usize, col: usize) -> CoreState<P> {
         let core = &self.cores[row][col];
         CoreState {
             row,
@@ -196,8 +239,8 @@ impl VirtualNpu {
 
     /// Returns a full snapshot of the activation-latch grid, indexed
     /// `[row][col]`.
-    pub fn activation_grid(&self) -> [[i8; DIM]; DIM] {
-        let mut grid = [[0i8; DIM]; DIM];
+    pub fn activation_grid(&self) -> [[P::Elem; DIM]; DIM] {
+        let mut grid = [[P::ZERO; DIM]; DIM];
         for (r, grid_row) in grid.iter_mut().enumerate() {
             for (c, cell) in grid_row.iter_mut().enumerate() {
                 *cell = self.cores[r][c].act_latch;
@@ -207,8 +250,8 @@ impl VirtualNpu {
     }
 
     /// Returns a full snapshot of the shadow-weight grid, indexed `[row][col]`.
-    pub fn shadow_grid(&self) -> [[i8; DIM]; DIM] {
-        let mut grid = [[0i8; DIM]; DIM];
+    pub fn shadow_grid(&self) -> [[P::Elem; DIM]; DIM] {
+        let mut grid = [[P::ZERO; DIM]; DIM];
         for (r, grid_row) in grid.iter_mut().enumerate() {
             for (c, cell) in grid_row.iter_mut().enumerate() {
                 *cell = self.cores[r][c].shadow_weight;
@@ -218,8 +261,8 @@ impl VirtualNpu {
     }
 
     /// Returns a full snapshot of the partial-sum grid, indexed `[row][col]`.
-    pub fn psum_grid(&self) -> [[i32; DIM]; DIM] {
-        let mut grid = [[0i32; DIM]; DIM];
+    pub fn psum_grid(&self) -> [[P::Acc; DIM]; DIM] {
+        let mut grid = [[P::ZERO_ACC; DIM]; DIM];
         for (r, grid_row) in grid.iter_mut().enumerate() {
             for (c, cell) in grid_row.iter_mut().enumerate() {
                 *cell = self.cores[r][c].psum;
@@ -251,12 +294,12 @@ impl VirtualNpu {
     pub fn reset_datapath(&mut self) {
         for row in self.cores.iter_mut() {
             for core in row.iter_mut() {
-                core.act_latch = 0;
-                core.psum = 0;
+                core.act_latch = P::ZERO;
+                core.psum = P::ZERO_ACC;
             }
         }
-        self.south_out = [0; DIM];
-        self.east_out = [0; DIM];
+        self.south_out = [P::ZERO_ACC; DIM];
+        self.east_out = [P::ZERO; DIM];
     }
 
     /// Returns total virtual elapsed time in nanoseconds (`cycles * 2`).
@@ -277,7 +320,7 @@ impl VirtualNpu {
     /// `useful_macs * 1e6 / (compute_cycles * 256)`, or `0` when the
     /// denominator is zero.
     pub fn compute_utilization_ppm(&self) -> u64 {
-        let denom = self.counters.compute_cycles * MACS_PER_CYCLE;
+        let denom = self.counters.compute_cycles * Self::MACS_PER_CYCLE;
         (self.counters.useful_macs * 1_000_000)
             .checked_div(denom)
             .unwrap_or(0)
@@ -286,13 +329,13 @@ impl VirtualNpu {
     /// Loads a full weight tile into the stationary registers.
     ///
     /// Feeds the north edge in reversed logical-row order, as the scheduler
-    /// does: at tick `t` (`0..16`) the boundary receives logical row
-    /// `DIM - 1 - t`. After 16 ticks core `(r, c)` holds `w[r][c]`.
-    pub fn load_weight_tile(&mut self, w: &[[i8; DIM]; DIM]) {
+    /// does: at tick `t` (`0..DIM`) the boundary receives logical row
+    /// `DIM - 1 - t`. After `DIM` ticks core `(r, c)` holds `w[r][c]`.
+    pub fn load_weight_tile(&mut self, w: &[[P::Elem; DIM]; DIM]) {
         for t in 0..DIM {
             let logical = DIM - 1 - t;
             let input = BoundaryIn {
-                west: [0; DIM],
+                west: [P::ZERO; DIM],
                 weight_north: w[logical],
                 ..Default::default()
             };
@@ -303,14 +346,14 @@ impl VirtualNpu {
     /// Loads a full weight tile into the shadow registers.
     ///
     /// Feeds the north edge in reversed logical-row order: at tick `t`
-    /// (`0..16`) the boundary receives logical row `DIM - 1 - t`. After 16
+    /// (`0..DIM`) the boundary receives logical row `DIM - 1 - t`. After `DIM`
     /// ticks core `(r, c)` holds `w[r][c]` in `shadow_weight`; active weights,
     /// activations, and partial sums are untouched.
-    pub fn load_shadow_tile(&mut self, w: &[[i8; DIM]; DIM]) {
+    pub fn load_shadow_tile(&mut self, w: &[[P::Elem; DIM]; DIM]) {
         for t in 0..DIM {
             let logical = DIM - 1 - t;
             let input = BoundaryIn {
-                west: [0; DIM],
+                west: [P::ZERO; DIM],
                 weight_north: w[logical],
                 ..Default::default()
             };
@@ -327,7 +370,7 @@ impl VirtualNpu {
     }
 }
 
-impl Default for VirtualNpu {
+impl<const DIM: usize, P: Precision> Default for VirtualNpu<DIM, P> {
     fn default() -> Self {
         Self::new()
     }
@@ -336,7 +379,8 @@ impl Default for VirtualNpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{COMPUTE_CYCLES, LOAD_CYCLES, TILE_TOTAL_CYCLES};
+    use crate::precision::Int8;
+    use crate::{COMPUTE_CYCLES, DIM, LOAD_CYCLES, MACS_PER_CYCLE, TILE_TOTAL_CYCLES};
 
     fn sample_weights() -> [[i8; DIM]; DIM] {
         let mut w = [[0i8; DIM]; DIM];
@@ -358,7 +402,7 @@ mod tests {
     #[test]
     fn weight_load_reversal_settles_correctly() {
         let w = sample_weights();
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.load_weight_tile(&w);
         for (r, row) in w.iter().enumerate() {
             for (c, &expected) in row.iter().enumerate() {
@@ -396,7 +440,7 @@ mod tests {
             }
         }
 
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.load_weight_tile(&b);
 
         let mut actual = [[0i32; DIM]; DIM];
@@ -430,13 +474,13 @@ mod tests {
     #[test]
     #[should_panic]
     fn core_state_out_of_bounds_panics() {
-        let npu = VirtualNpu::new();
+        let npu = VirtualNpu::<DIM, Int8>::new();
         let _ = npu.core_state(DIM, 0);
     }
 
     #[test]
     fn counters_increment_per_signal() {
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         let zero = Counters::default();
         assert_eq!(npu.counters(), zero);
 
@@ -465,7 +509,7 @@ mod tests {
 
     #[test]
     fn utilization_matches_definition() {
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.record_useful(4096);
         for _ in 0..COMPUTE_CYCLES {
             npu.step(ControlSignal::Compute, BoundaryIn::default());
@@ -478,7 +522,7 @@ mod tests {
     #[test]
     fn shadow_load_reversal_settles_correctly() {
         let w = sample_weights();
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.load_shadow_tile(&w);
         assert_eq!(npu.shadow_grid(), w);
         // Active weights are untouched by a shadow load.
@@ -494,7 +538,7 @@ mod tests {
     #[test]
     fn swap_promotes_shadow_to_active() {
         let w = sample_weights();
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.load_shadow_tile(&w);
         npu.swap_weights();
         for (r, row) in w.iter().enumerate() {
@@ -518,7 +562,7 @@ mod tests {
             }
             s
         };
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.load_weight_tile(&active);
         npu.load_shadow_tile(&shadow);
         npu.step(ControlSignal::Compute, BoundaryIn::default());
@@ -540,7 +584,7 @@ mod tests {
     #[test]
     fn load_weight_tile_preserves_shadow() {
         let shadow = sample_weights();
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.load_shadow_tile(&shadow);
         let active = {
             let mut w = sample_weights();
@@ -568,7 +612,7 @@ mod tests {
                 *cell = 3;
             }
         }
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.load_weight_tile(&weight);
         npu.reset_datapath();
 
@@ -604,7 +648,7 @@ mod tests {
 
     #[test]
     fn counters_map_new_signals() {
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.step(ControlSignal::LoadWeight, BoundaryIn::default());
         npu.step(ControlSignal::LoadShadow, BoundaryIn::default());
         npu.step(ControlSignal::SwapWeight, BoundaryIn::default());
@@ -649,7 +693,7 @@ mod tests {
             }
         }
 
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.load_weight_tile(&b);
         let mut actual = [[0i32; DIM]; DIM];
         for tick in 0..COMPUTE_CYCLES as usize {
@@ -672,7 +716,7 @@ mod tests {
             }
         }
         assert_eq!(actual, expected);
-        assert_eq!(BoundaryIn::default().north_psum, [0; DIM]);
+        assert_eq!(BoundaryIn::<DIM, Int8>::default().north_psum, [0; DIM]);
     }
 
     #[test]
@@ -683,7 +727,7 @@ mod tests {
                 *cell = 3;
             }
         }
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         npu.load_weight_tile(&weight);
 
         let mut injected = [0i32; DIM];
@@ -704,7 +748,7 @@ mod tests {
 
     #[test]
     fn snapshot_prevents_same_tick_north_psum_teleport() {
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<DIM, Int8>::new();
         let first = [11i32; DIM];
         npu.step(
             ControlSignal::Compute,

@@ -72,6 +72,14 @@ Microbenchmark panel:
 - each row shows cycles, virtual µs, useful MACs, U-compute, U-total, and
   browser wall-clock.
 
+Scaled-tile panel (v3):
+
+- array-size selector for 4 × 4, 8 × 8, 16 × 16, 32 × 32, and 64 × 64;
+- precision selector for INT2, Ternary, INT4, INT8, and INT16;
+- “Run scaled tile” loads a synthetic weight tile and runs one compute wave,
+  reporting load/compute/total cycles, virtual time, useful MACs, packed weight
+  bytes, and compute/total utilization via `lodolite_run_scaled_gemm`.
+
 The page must label virtual time as deterministic and browser time as a noisy
 host measurement. Never add them together.
 
@@ -185,3 +193,16 @@ Local browser verification passed:
 - Live deployment verified at <https://lodolite.livive.net/>: page loads,
   WASM 37,859 B, model fetched, France returns the exact answer and M1 totals,
   microbench rows all PASS, console clean.
+
+## 7. v3 scaled controls (2026-12-08)
+
+- WASM rebuilt to 61,605 bytes, SHA-256
+  `7796a027e83aeea07082ad04061a5a5b742f14a8c3dbd9de768c811c79b1e924`;
+  `web/build.sh --check` byte-identical.
+- Added array-size and precision selectors plus a scaled-tile run control. It
+  calls `lodolite_set_dim`, `lodolite_set_precision`, and
+  `lodolite_run_scaled_gemm`, and reports cycles, packed weight bytes, useful
+  MACs, and utilization.
+- Existing Tiny and microbenchmark flows were left unchanged. A human browser
+  pass is still pending; `node web/smoke.mjs` passes and all legacy France and
+  microbenchmark tuples are unchanged.

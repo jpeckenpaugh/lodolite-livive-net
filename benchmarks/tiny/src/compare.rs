@@ -55,7 +55,7 @@ pub fn france(
     let mut cpu_state = State::new();
     let mut acc_state = State::new();
     let mut cpu_backend = Backend::Cpu;
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let mut acc_backend = Backend::Accel {
         packed,
         npu: &mut npu,

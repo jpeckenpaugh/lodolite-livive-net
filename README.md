@@ -2,7 +2,7 @@
 
 # lodolite-livive-net
 
-Deterministic, zero-allocation (`#![no_std]`) Rust simulation of a 256-core (16 × 16) weight-stationary INT8 systolic NPU clocked at 500 MHz (0.256 TOPS). Built as a transparent, cycle-accurate state machine to inspect INT8 wavefronts, pipeline utilization, and quantization behavior.
+Deterministic, zero-allocation (`#![no_std]`) Rust simulation of a weight-stationary systolic NPU clocked at 500 MHz. The default array is 16 × 16 INT8 (256 MACs/cycle, 0.256 TOPS), and v3 adds parameterized edge lengths (4, 8, 16, 32, 64) and INT2/Ternary/INT4/INT8/INT16 precision modes. Built as a transparent, cycle-accurate state machine to inspect wavefronts, pipeline utilization, and quantization behavior.
 
 - **Zero dependencies**, forbids `unsafe`, and every clock edge is a pure state transition.
 - **Live web demo:** [lodolite.livive.net](https://lodolite.livive.net/)
@@ -53,6 +53,7 @@ docker compose -f docker/compose.yaml build
 - [Architecture & Benchmarks](docs/ARCHITECTURE.md) — Public constants, systolic array dataflow, and benchmark tables
 - [Concept](docs/concept.md) — Design concept and background
 - [Design Decisions](docs/DECISIONS.md) — Architectural decision log
+- [Scaling & Precision](docs/SOW-SCALING.md) — Parameterized dimensions and sub-INT8 modes
 - [Tiny Benchmark](docs/TINY_BENCHMARK.md) & [Results](docs/TINY_BENCHMARK_RESULTS.md) — Tiny 2.1 evaluation
 - [Web Demo](docs/WEB_DEMO.md) — Browser WASM demo guide
 

@@ -66,7 +66,7 @@ fn naive_conv(img: &[i8], kernel: &[i8; 9], h: usize, w: usize) -> Vec<i32> {
 
 fn run_gemm(a: &[i8], b: &[i8], m: usize, n: usize, k: usize) -> (Vec<i32>, VirtualNpu) {
     let mut c = vec![0i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_streamed(&mut npu, a, b, &mut c, m, n, k);
     (c, npu)
 }
@@ -243,7 +243,7 @@ fn conv_streamed_64_square_counters_and_output() {
     let kernel = [1i8, -2, 3, -4, 5, -6, 7, -8, 9];
     let expected = naive_conv(&img, &kernel, 64, 64);
     let mut out = vec![0i32; 62 * 62];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3_streamed(&mut npu, &img, &kernel, &mut out, 64, 64);
     assert_eq!(out, expected);
     let counters = npu.counters();
@@ -268,7 +268,7 @@ fn conv_streamed_non_square_and_minimal_images() {
         let img = random_bytes(h * w, seed);
         let expected = naive_conv(&img, &kernel, h, w);
         let mut out = vec![0i32; (h - 2) * (w - 2)];
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
         conv3x3_streamed(&mut npu, &img, &kernel, &mut out, h, w);
         assert_eq!(out, expected, "conv {h}x{w}");
         assert_eq!(
@@ -291,7 +291,7 @@ fn conv_streamed_tiny_images_are_noops() {
     for &(h, w) in &[(2usize, 5usize), (5, 2), (2, 2), (1, 1)] {
         let img = vec![7i8; h * w];
         let mut out = [0i32; 4];
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
         conv3x3_streamed(&mut npu, &img, &kernel, &mut out, h, w);
         assert_eq!(out, [0; 4]);
         assert_eq!(npu.counters().total_cycles, 0, "no-op {h}x{w}");
@@ -308,7 +308,7 @@ fn conv_streamed_extreme_image() {
         .collect();
     let expected = naive_conv(&img, &kernel, h, w);
     let mut out = vec![0i32; (h - 2) * (w - 2)];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3_streamed(&mut npu, &img, &kernel, &mut out, h, w);
     assert_eq!(out, expected);
 }
@@ -337,7 +337,7 @@ fn conv_completed_stream_self_drains_psum_grid() {
     let img = random_bytes(19 * 5, 0x1500);
     let kernel = [1i8, -2, 3, -4, 5, -6, 7, -8, 9];
     let mut out = vec![0i32; 17 * 3];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3_streamed(&mut npu, &img, &kernel, &mut out, 19, 5);
     assert_eq!(npu.psum_grid(), [[0i32; DIM]; DIM]);
 }
@@ -351,7 +351,7 @@ fn repeated_stream_on_same_npu_is_identical() {
     let b = random_bytes(k * n, 0x1601);
     let expected = naive_gemm(&a, &b, m, n, k);
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
 
     let mut first = vec![0i32; m * n];
     gemm_i8_streamed(&mut npu, &a, &b, &mut first, m, n, k);
@@ -382,7 +382,7 @@ fn gemm_streamed_accumulates_into_prefilled_c() {
 
     let mut c: Vec<i32> = (0..m * n).map(|i| (i as i32) * 7 - 500).collect();
     let bias = c.clone();
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_streamed(&mut npu, &a, &b, &mut c, m, n, k);
     for i in 0..m * n {
         assert_eq!(c[i], base[i] + bias[i], "accumulate at {i}");
@@ -415,7 +415,7 @@ fn gemm_streamed_useful_macs_exclude_padding() {
 
 #[test]
 fn gemm_streamed_zero_dimensions_are_noops() {
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let mut c = [0i32; 4];
     gemm_i8_streamed(&mut npu, &[], &[], &mut c, 0, 16, 16);
     gemm_i8_streamed(&mut npu, &[], &[], &mut c, 16, 0, 16);
@@ -533,11 +533,11 @@ fn gemm_streamed_matches_tiled_random_dimension_sweep() {
         let expected = naive_gemm(&a, &b, m, n, k);
 
         let mut streamed = vec![0i32; m * n];
-        let mut npu_s = VirtualNpu::new();
+        let mut npu_s = VirtualNpu::<16, lodolite::Int8>::new();
         gemm_i8_streamed(&mut npu_s, &a, &b, &mut streamed, m, n, k);
 
         let mut tiled = vec![0i32; m * n];
-        let mut npu_t = VirtualNpu::new();
+        let mut npu_t = VirtualNpu::<16, lodolite::Int8>::new();
         gemm_i8(&mut npu_t, &a, &b, &mut tiled, m, n, k);
 
         assert_eq!(streamed, expected, "streamed seed {seed} ({m}x{n}x{k})");
@@ -554,7 +554,7 @@ fn v1_tiled_128_cube_cycle_counts_unchanged() {
     let a = random_bytes(m * k, 0x1c00);
     let b = random_bytes(k * n, 0x1c01);
     let mut out = vec![0i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8(&mut npu, &a, &b, &mut out, m, n, k);
     assert_eq!(out, naive_gemm(&a, &b, m, n, k));
     let counters = npu.counters();
@@ -575,7 +575,7 @@ fn stream_drains_exactly_at_m_plus_31_ticks() {
     let m = 23usize;
     let a = vec![1i8; m * DIM];
     let b = vec![1i8; DIM * DIM];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     npu.load_weight_tile(&weight_tile(&b));
     npu.reset_datapath();
 
@@ -616,7 +616,7 @@ fn second_residency_needs_no_reset_between_different_weights() {
     let a2 = random_bytes(m2 * DIM, 0x1d02);
     let b2 = random_bytes(DIM * DIM, 0x1d03);
 
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     npu.load_weight_tile(&weight_tile(&b1));
     npu.reset_datapath();
     let out1 = drive_residency_no_reset(&mut npu, &a1, m1);
@@ -640,7 +640,7 @@ fn conv_streamed_64_last_row_is_captured() {
     let expected = naive_conv(&img, &kernel, h, w);
     let out_w = w - 2;
     let mut out = vec![0i32; (h - 2) * out_w];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3_streamed(&mut npu, &img, &kernel, &mut out, h, w);
 
     assert_eq!(out, expected);

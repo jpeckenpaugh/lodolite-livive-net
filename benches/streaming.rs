@@ -89,28 +89,28 @@ fn bench<T>(mut f: impl FnMut() -> T) -> Duration {
 
 fn run_gemm_tiled(a: &[i8], b: &[i8], m: usize, n: usize, k: usize) -> (Vec<i32>, Counters) {
     let mut out = vec![0i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8(&mut npu, a, b, &mut out, m, n, k);
     (out, npu.counters())
 }
 
 fn run_gemm_streamed(a: &[i8], b: &[i8], m: usize, n: usize, k: usize) -> (Vec<i32>, Counters) {
     let mut out = vec![0i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_streamed(&mut npu, a, b, &mut out, m, n, k);
     (out, npu.counters())
 }
 
 fn run_conv_tiled(img: &[i8], kernel: &[i8; 9], h: usize, w: usize) -> (Vec<i32>, Counters) {
     let mut out = vec![0i32; (h - 2) * (w - 2)];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3(&mut npu, img, kernel, &mut out, h, w);
     (out, npu.counters())
 }
 
 fn run_conv_streamed(img: &[i8], kernel: &[i8; 9], h: usize, w: usize) -> (Vec<i32>, Counters) {
     let mut out = vec![0i32; (h - 2) * (w - 2)];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     conv3x3_streamed(&mut npu, img, kernel, &mut out, h, w);
     (out, npu.counters())
 }
@@ -182,7 +182,7 @@ fn table1() {
 
         let sim = bench(|| {
             let mut out = vec![0i32; m * 16];
-            let mut npu = VirtualNpu::new();
+            let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
             gemm_i8_streamed(&mut npu, black_box(&a), black_box(&b), &mut out, m, 16, 16);
             (npu.counters(), out)
         });
@@ -258,7 +258,7 @@ fn gemm_case(case: &GemmCase) {
 
     let tiled_sim = bench(|| {
         let mut out = vec![0i32; case.m * case.n];
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
         gemm_i8(
             &mut npu,
             black_box(&a),
@@ -272,7 +272,7 @@ fn gemm_case(case: &GemmCase) {
     });
     let streamed_sim = bench(|| {
         let mut out = vec![0i32; case.m * case.n];
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
         gemm_i8_streamed(
             &mut npu,
             black_box(&a),
@@ -342,13 +342,13 @@ fn conv_case(name: &'static str, h: usize, w: usize, seed: u64) {
 
     let tiled_sim = bench(|| {
         let mut out = vec![0i32; positions];
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
         conv3x3(&mut npu, black_box(&img), &kernel, &mut out, h, w);
         (npu.counters(), out)
     });
     let streamed_sim = bench(|| {
         let mut out = vec![0i32; positions];
-        let mut npu = VirtualNpu::new();
+        let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
         conv3x3_streamed(&mut npu, black_box(&img), &kernel, &mut out, h, w);
         (npu.counters(), out)
     });

@@ -657,7 +657,7 @@ fn evaluate_corpus(
     let mut divergences = Vec::new();
     let mut cycles = CycleTotals::default();
     let mut golden_checked = 0_usize;
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
 
     for (chunk_index, chunk) in chunks.into_iter().enumerate() {
         if budget_exceeded(budget, started) {

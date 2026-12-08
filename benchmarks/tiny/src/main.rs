@@ -114,7 +114,7 @@ fn run() -> Result<(), String> {
 
     println!();
     println!("== batched prefill + lockstep decode: CPU vs accelerator ==");
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     let pair_start = Instant::now();
     let pair = batch::run_pair(
         &weights,

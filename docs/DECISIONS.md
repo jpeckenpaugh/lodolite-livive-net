@@ -348,3 +348,131 @@ The coordinator must snapshot the upper `south_outputs()` **before** stepping an
 - `tests/mesh.rs`: zero `north_psum` regression; direct K=32 chain vs naive; column-alignment test (B nonzero in one column/row); negative one-tick-early stagger test; M/N/K sweeps including 1,15,16,17,31,32,33,47,64; extremes; 128³ output + exact 3,072 cycles; conv non-square/non-divisible/tiny; repeated-run determinism; per-tile and mesh counter invariants; useful `M*N*K` / `positions*9`; mesh `size_of` ≈8 KiB.
 - `benches/mesh.rs` (harness=false): single streamed vs single shadowed vs tensor mesh for 128³, and streamed vs data-parallel conv for 64×64; cycle/µs/U/speedup columns; validate outputs before timing.
 - README, `concept.md` Revision 01 (63→64, 16→17 stagger, status v2c implemented), and this section updated.
+
+## 12. v3 — Scalable dimensions and precisions (accepted 2026-12-08)
+
+Additive in spirit, but the core types gain generic parameters. The default
+parameters keep every existing 16 × 16 INT8 call site source-compatible.
+
+### 12.1 Type parameters and defaults
+
+```rust
+pub struct MacCore<P: Precision = Int8>;
+pub struct VirtualNpu<const DIM: usize = 16, P: Precision = Int8>;
+pub struct LodoliteMesh<const ROWS: usize, const COLS: usize, const DIM: usize = 16, P: Precision = Int8>;
+pub struct BoundaryIn<const DIM: usize = 16, P: Precision = Int8>;
+pub struct CoreState<P: Precision = Int8>;
+```
+
+`DIM` is `VirtualNpu`'s array edge length; `P` selects element and accumulator
+types. The crate-level constants (`DIM`, `MACS_PER_CYCLE`, `LOAD_CYCLES`,
+`COMPUTE_CYCLES`, `TILE_TOTAL_CYCLES`) remain as the **default 16 × 16 INT8**
+values for backward compatibility. Per-instance constants are authoritative:
+
+| Constant | Formula (DIM) | DIM=16 |
+| --- | --- | ---: |
+| `VirtualNpu::MACS_PER_CYCLE` | `DIM * DIM` | 256 |
+| `VirtualNpu::LOAD_CYCLES` | `DIM` | 16 |
+| `VirtualNpu::FILL_CYCLES` | `DIM - 1` | 15 |
+| `VirtualNpu::COMPUTE_CYCLES` | `3 * DIM - 1` | 47 |
+| `VirtualNpu::TILE_TOTAL_CYCLES` | `4 * DIM - 1` | 63 |
+
+Supported `DIM` values in tests and the WASM ABI are `4, 8, 16, 32, 64`.
+
+### 12.2 Precisions
+
+`src/precision.rs` defines the `Precision` trait and five markers. Each marker
+provides `Elem`, `Acc`, `NAME`, `BITS`, `MIN_VAL`, `MAX_VAL`, `ZERO`,
+`ZERO_ACC`, `mac`, `clamp`, `elem_to_i64`, `acc_to_i64`, `acc_from_i64`, and
+`packed_bytes`.
+
+| Kind | Range | `Elem` | `Acc` | Packing |
+| --- | --- | --- | --- | ---: |
+| `Int2` | `[-2, 1]` | `i8` | `i32` | 4 / byte |
+| `Ternary` | `{-1, 0, +1}` | `i8` | `i32` | 4 / byte |
+| `Int4` | `[-8, 7]` | `i8` | `i32` | 2 / byte |
+| `Int8` | `[-128, 127]` | `i8` | `i32` | 1 / byte |
+| `Int16` | `[-32768, 32767]` | `i16` | `i64` | 2 bytes |
+
+`Ternary` is modeled by integer multiplication for parity; it does not change
+the simulator's FSM. `VirtualNpu` counts packed bytes shifted by weight-load and
+shadow-load ticks in `Counters::weight_bytes_loaded`
+(`DIM * P::packed_bytes(DIM)` per loaded row, so `DIM * DIM` elements total).
+
+### 12.3 Array stepping
+
+`VirtualNpu<DIM, P>::step` keeps strict two-phase semantics but no longer copies
+the whole grid every tick. It writes in a reverse sweep (bottom-to-top,
+right-to-left) so every core reads only untouched pre-edge values, and captures
+the bottom-row partial sums into `south_out` before the sweep overwrites them.
+This preserves every v1/v2 cycle-accurate result while avoiding a `DIM × DIM`
+stack snapshot at `DIM = 64`.
+
+### 12.4 Scheduler API
+
+All five drivers are generic and accept element/accumulator slices:
+
+```rust
+pub fn gemm_i8<const DIM: usize, P: Precision>(npu: &mut VirtualNpu<DIM, P>, a: &[P::Elem], b: &[P::Elem], c: &mut [P::Acc], m: usize, n: usize, k: usize);
+pub fn gemm_i8_streamed<const DIM: usize, P: Precision>(/* same shape */);
+pub fn gemm_i8_shadowed<const DIM: usize, P: Precision>(/* same shape */);
+pub fn conv3x3<const DIM: usize, P: Precision>(npu: &mut VirtualNpu<DIM, P>, img: &[P::Elem], kernel: &[P::Elem; 9], out: &mut [P::Acc], h: usize, w: usize);
+pub fn conv3x3_streamed<const DIM: usize, P: Precision>(/* same shape */);
+```
+
+The historical `_i8` names are retained for source compatibility; the
+implementation is precision-generic. Call sites that use an untyped
+`VirtualNpu::new()` immediately before a scheduler call now need an explicit
+annotation (`VirtualNpu::<16, Int8>::new()`); in-repo call sites were updated.
+
+Cycle accounting generalizes every §6/§9/§10 result:
+
+- Tiled GEMM: `load = kt*nt*DIM`, `compute = mt*kt*nt*(3*DIM-1)`.
+- Streamed GEMM per residency: `DIM + (M + 2*DIM-1)`.
+- Shadowed GEMM for `R` residencies: `DIM + (R-1) + R*(M + 2*DIM-1)`.
+- Streamed conv per K residency: `DIM + (P + 2*DIM-1)`.
+
+At `DIM = 16` these reduce exactly to the previously recorded 16/31/47/63
+figures, and the existing exact-cycle tests are unchanged.
+
+### 12.5 Convolution when DIM < 9
+
+A 3 × 3 kernel has 9 taps. For `DIM < 9` the convolution cannot hold all taps in
+one weight residency, so `conv3x3`, `conv3x3_streamed`, and the mesh
+data-parallel driver process `ceil(9 / DIM)` K residencies, accumulating each
+residency's partial convolution into the caller's output. For `DIM >= 9` this is
+exactly one residency and matches the pre-v3 behavior and cycle counts. The
+total `useful_macs` remains `positions * 9` in all cases.
+
+### 12.6 Mesh
+
+`counters`, `reset_counters`, `gemm_i8_tensor_parallel`, and
+`conv3x3_data_parallel` are generic over `DIM`/`P`; `raw_macs` uses
+`cycles * 4 * DIM * DIM`; the K-chain stagger generalizes to `DIM + 1` ticks and
+the chained span to `M + 3*DIM`.
+
+### 12.7 WASM ABI
+
+The browser bridge adds:
+
+| Export | Meaning |
+| --- | --- |
+| `lodolite_set_dim(u32)` / `lodolite_get_dim()` | `4/8/16/32/64`, other values rejected |
+| `lodolite_set_precision(u32)` / `lodolite_get_precision()` | `0..4` = INT2, Ternary, INT4, INT8, INT16 |
+| `lodolite_run_scaled_gemm(m,k,n)` | synthetic single-tile load + one compute wave; writes 8 stats |
+| `lodolite_weight_bytes_loaded()` | packed weight bytes from the last scaled run |
+
+`index.html` / `web/lodolite.js` add array-size and precision selectors and a
+“Run scaled tile” control. Existing Tiny and microbenchmark flows are
+untouched.
+
+### 12.8 Verification
+
+- `tests/scaling.rs`: every precision × `DIM ∈ {4,8,16,32,64}` through tiled,
+  streamed, and shadowed GEMM plus tiled/streamed conv, with non-multiple
+  `M/N/K`, exact cycle tuples, packed-byte accounting, useful MACs, and mesh
+  parity at non-default dimensions.
+- Existing v1/v2a/v2b/v2c exact-cycle and bit-exact tests remain unchanged.
+- Gates: `cargo fmt --check`, Clippy `-D warnings`, `cargo test --workspace
+  --all-targets`, `cargo build --target wasm32-unknown-unknown`,
+  `web/build.sh --check`, and `make check`.

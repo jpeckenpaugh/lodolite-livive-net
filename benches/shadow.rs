@@ -87,7 +87,7 @@ impl Mode {
 
 fn run_mode(a: &[i8], b: &[i8], case: &Case, mode: Mode) -> (Vec<i32>, Counters) {
     let mut out = vec![0i32; case.m * case.n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     match mode {
         Mode::Tiled => gemm_i8(&mut npu, a, b, &mut out, case.m, case.n, case.k),
         Mode::Streamed => gemm_i8_streamed(&mut npu, a, b, &mut out, case.m, case.n, case.k),
@@ -183,7 +183,7 @@ fn run_case(case: &Case) {
     for mode in modes {
         let sim = bench(|| {
             let mut out = vec![0i32; case.m * case.n];
-            let mut npu = VirtualNpu::new();
+            let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
             match mode {
                 Mode::Tiled => gemm_i8(
                     &mut npu,

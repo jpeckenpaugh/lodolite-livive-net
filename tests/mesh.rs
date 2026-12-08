@@ -64,7 +64,7 @@ fn naive_conv(img: &[i8], kernel: &[i8; 9], h: usize, w: usize) -> Vec<i32> {
 
 fn run_tensor(a: &[i8], b: &[i8], m: usize, n: usize, k: usize) -> (Vec<i32>, LodoliteMesh<2, 2>) {
     let mut c = vec![0i32; m * n];
-    let mut mesh = LodoliteMesh::new();
+    let mut mesh = LodoliteMesh::<2, 2, 16, lodolite::Int8>::new();
     mesh.gemm_i8_tensor_parallel(a, b, &mut c, m, n, k);
     (c, mesh)
 }
@@ -118,25 +118,28 @@ fn zero_north_regression_single_tile_functions_unchanged() {
     let expected = naive_gemm(&a, &b, m, n, k);
 
     let mut c = vec![0i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8(&mut npu, &a, &b, &mut c, m, n, k);
     assert_eq!(c, expected, "v1 tiled result changed");
 
     let mut c = vec![0i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_streamed(&mut npu, &a, &b, &mut c, m, n, k);
     assert_eq!(c, expected, "v2a streamed result changed");
 
     let mut c = vec![0i32; m * n];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_shadowed(&mut npu, &a, &b, &mut c, m, n, k);
     assert_eq!(c, expected, "v2b shadowed result changed");
-    assert_eq!(BoundaryIn::default().north_psum, [0; DIM]);
+    assert_eq!(
+        BoundaryIn::<16, lodolite::Int8>::default().north_psum,
+        [0; DIM]
+    );
 
     // A mesh pass with no lower K half is a single-tile-style pass.
     let (mesh_out, _) = run_tensor(&a, &b, m, 16, 16);
     let mut streamed = vec![0i32; m * 16];
-    let mut npu = VirtualNpu::new();
+    let mut npu = VirtualNpu::<16, lodolite::Int8>::new();
     gemm_i8_streamed(&mut npu, &a, &b, &mut streamed, m, 16, 16);
     assert_eq!(mesh_out, streamed, "upper-only mesh pass differs from v2a");
 }
@@ -270,7 +273,8 @@ fn manual_tensor_pass(
     k: usize,
     lower_start: usize,
 ) -> Vec<i32> {
-    let mut tiles: [VirtualNpu; 4] = core::array::from_fn(|_| VirtualNpu::new());
+    let mut tiles: [VirtualNpu; 4] =
+        core::array::from_fn(|_| VirtualNpu::<16, lodolite::Int8>::new());
     let build = |k_base: usize, n_base: usize| {
         let mut tile = [[0i8; DIM]; DIM];
         for (kk, row) in tile.iter_mut().enumerate() {
@@ -496,7 +500,7 @@ fn conv_data_parallel_64_cube_exact() {
     let expected = naive_conv(&img, &kernel, h, w);
 
     let mut out = vec![0i32; expected.len()];
-    let mut mesh = LodoliteMesh::new();
+    let mut mesh = LodoliteMesh::<2, 2, 16, lodolite::Int8>::new();
     mesh.conv3x3_data_parallel(&img, &kernel, &mut out, h, w);
     assert_eq!(out, expected, "64x64 conv mismatch");
 
@@ -524,7 +528,7 @@ fn conv_data_parallel_balanced_chunks_and_span() {
         let kernel = [2i8, -3, 5, -7, 11, -13, 17, -19, 23];
         let expected = naive_conv(&img, &kernel, h, w);
         let mut out = vec![0i32; positions];
-        let mut mesh = LodoliteMesh::new();
+        let mut mesh = LodoliteMesh::<2, 2, 16, lodolite::Int8>::new();
         mesh.conv3x3_data_parallel(&img, &kernel, &mut out, h, w);
         assert_eq!(out, expected, "{h}x{w} conv mismatch");
 
@@ -583,7 +587,7 @@ fn conv_data_parallel_non_square_and_non_divisible() {
         let kernel = [(-3i8), 5, -7, 11, -13, 17, -19, 23, -29];
         let expected = naive_conv(&img, &kernel, h, w);
         let mut out = vec![0i32; expected.len()];
-        let mut mesh = LodoliteMesh::new();
+        let mut mesh = LodoliteMesh::<2, 2, 16, lodolite::Int8>::new();
         mesh.conv3x3_data_parallel(&img, &kernel, &mut out, h, w);
         assert_eq!(out, expected, "{h}x{w} conv mismatch");
 
@@ -609,7 +613,7 @@ fn conv_data_parallel_tiny_is_noop() {
     for &(h, w) in &[(2usize, 5usize), (5, 2), (1, 1), (0, 9)] {
         let img = random_bytes(h * w, 0x3200);
         let mut out = [0i32; 4];
-        let mut mesh = LodoliteMesh::new();
+        let mut mesh = LodoliteMesh::<2, 2, 16, lodolite::Int8>::new();
         mesh.conv3x3_data_parallel(&img, &kernel, &mut out, h, w);
         assert_eq!(out, [0; 4], "{h}x{w} must not write output");
         assert_eq!(mesh.counters().cycles, 0, "{h}x{w} must not tick");
@@ -625,7 +629,7 @@ fn mesh_runs_are_deterministic() {
     let (m, n, k) = (33usize, 47usize, 41usize);
     let a = random_bytes(m * k, 0x3300);
     let b = random_bytes(k * n, 0x3301);
-    let mut mesh = LodoliteMesh::new();
+    let mut mesh = LodoliteMesh::<2, 2, 16, lodolite::Int8>::new();
 
     let mut first = vec![0i32; m * n];
     mesh.gemm_i8_tensor_parallel(&a, &b, &mut first, m, n, k);
@@ -665,7 +669,7 @@ fn conv_data_parallel_accumulates_into_prefilled_out() {
 
     let mut out: Vec<i32> = (0..expected.len()).map(|i| i as i32 * 5 - 17).collect();
     let bias = out.clone();
-    let mut mesh = LodoliteMesh::new();
+    let mut mesh = LodoliteMesh::<2, 2, 16, lodolite::Int8>::new();
     mesh.conv3x3_data_parallel(&img, &kernel, &mut out, h, w);
     for (index, (&got, (&want, &bias))) in
         out.iter().zip(expected.iter().zip(bias.iter())).enumerate()

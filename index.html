@@ -161,6 +161,37 @@
         virtual time and utilization are deterministic.
       </p>
 
+      <div class="controls scaled-controls">
+        <label class="field">
+          <span>array</span>
+          <select id="scaled-dim">
+            <option value="4">4 × 4</option>
+            <option value="8">8 × 8</option>
+            <option value="16" selected>16 × 16</option>
+            <option value="32">32 × 32</option>
+            <option value="64">64 × 64</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>precision</span>
+          <select id="scaled-precision">
+            <option value="0">INT2</option>
+            <option value="1">Ternary</option>
+            <option value="2">INT4</option>
+            <option value="3" selected>INT8</option>
+            <option value="4">INT16</option>
+          </select>
+        </label>
+        <div class="buttons">
+          <button id="scaled-run" type="button" class="ghost" disabled>Run scaled tile</button>
+        </div>
+      </div>
+      <p class="fine" id="scaled-note">
+        Synthetic single-tile weight load plus one compute wave at the selected
+        array size and precision. Reports exact cycles, packed weight bytes and
+        useful MACs for an edge-length cube.
+      </p>
+
       <div class="table-wrap">
         <table class="bench">
           <thead>
