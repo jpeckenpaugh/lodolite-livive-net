@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "note": "Both engines run greedy (TINY 0 /P in DOS, tiny_step argmax in Rust). expected[] holds acceptable normalized answers.",
+  "scenarios": [
+    {
+      "id": "capital-france",
+      "category": "countries",
+      "question": "What is the capital of France?",
+      "expected": ["The capital of France is Paris.", "Paris."]
+    },
+    {
+      "id": "capital-peru",
+      "category": "countries",
+      "question": "What is the capital of Peru?",
+      "expected": ["Lima."]
+    },
+    {
+      "id": "language-canada",
+      "category": "countries",
+      "question": "What language do they speak in Canada?",
+      "expected": ["English and French."]
+    },
+    {
+      "id": "money-japan",
+      "category": "countries",
+      "question": "What money do people use in Japan?",
+      "expected": ["The Japanese yen."]
+    },
+    {
+      "id": "borders-estonia",
+      "category": "countries",
+      "question": "Which countries border Estonia?",
+      "expected": ["Latvia and Russia."]
+    },
+    {
+      "id": "times-7-8",
+      "category": "maths",
+      "question": "What is 7 times 8?",
+      "expected": ["56."]
+    },
+    {
+      "id": "minus-15-6",
+      "category": "maths",
+      "question": "What is 15 minus 6?",
+      "expected": ["15 minus 6 is 9.", "9."]
+    },
+    {
+      "id": "roman-14",
+      "category": "numbers",
+      "question": "What is 14 in roman numerals?",
+      "expected": ["XIV."]
+    },
+    {
+      "id": "spell-elephant",
+      "category": "words",
+      "question": "Spell elephant.",
+      "expected": ["E-L-E-P-H-A-N-T."]
+    },
+    {
+      "id": "cat-backwards",
+      "category": "words",
+      "question": "What is cat backwards?",
+      "expected": ["Tac."]
+    },
+    {
+      "id": "plural-mouse",
+      "category": "words",
+      "question": "Plural of mouse?",
+      "expected": ["Mice."]
+    },
+    {
+      "id": "past-go",
+      "category": "words",
+      "question": "Past tense of go?",
+      "expected": ["It is went.", "Went."]
+    },
+    {
+      "id": "opposite-hot",
+      "category": "words",
+      "question": "Opposite of hot?",
+      "expected": ["It is cold.", "Cold."]
+    },
+    {
+      "id": "superlative-good",
+      "category": "words",
+      "question": "What is the superlative of good?",
+      "expected": ["It is best.", "Best."]
+    },
+    {
+      "id": "symbol-gold",
+      "category": "science",
+      "question": "What is the symbol for gold?",
+      "expected": ["It is Au.", "Au."]
+    },
+    {
+      "id": "moons-mars",
+      "category": "space",
+      "question": "How many moons does Mars have?",
+      "expected": ["Mars has two small moons."]
+    },
+    {
+      "id": "biggest-ocean",
+      "category": "nature",
+      "question": "What is the biggest ocean?",
+      "expected": ["The Pacific Ocean."]
+    },
+    {
+      "id": "cow-sound",
+      "category": "animals",
+      "question": "What sound does a cow make?",
+      "expected": ["A cow says moo."]
+    },
+    {
+      "id": "baby-kangaroo",
+      "category": "animals",
+      "question": "What is a baby kangaroo called?",
+      "expected": ["It is called a joey.", "Joey."]
+    },
+    {
+      "id": "group-lions",
+      "category": "animals",
+      "question": "What is a group of lions called?",
+      "expected": ["A pride."]
+    },
+    {
+      "id": "hamlet",
+      "category": "history",
+      "question": "Who wrote Hamlet?",
+      "expected": ["It was Shakespeare.", "Shakespeare."]
+    },
+    {
+      "id": "sky-color",
+      "category": "nature",
+      "question": "What color is the sky?",
+      "expected": ["Blue."]
+    }
+  ]
+}
