@@ -1,0 +1,14 @@
+# Default run settings for lodolite-livive-net
+
+[paths]
+tiny_bin = "../tiny-rs-livive-net/dos/TINY.BIN"
+scenarios = "../tiny-rs-livive-net/scenarios.json"
+facts = "../tiny-rs-livive-net/training/facts"
+
+[server]
+host = "127.0.0.1"
+port = 8000
+
+[npu]
+dim = 16
+clock_hz = 500000000
