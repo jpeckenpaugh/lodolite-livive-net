@@ -90,7 +90,7 @@ docs/                     architecture, contracts, benchmark results, and images
 config/                   default run configuration
 docker/                   reproducible build environment
 tests/                    bit-exact, scaling, streaming, shadow, and mesh suites
-lodalite-sql-livive-net/  SQL/analytics companion (git submodule)
+ldlt-sql/                SQL/analytics companion (git submodule)
 ```
 
 ## License
